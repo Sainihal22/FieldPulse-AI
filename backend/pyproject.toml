@@ -1,0 +1,23 @@
+[project]
+name = "fieldpulse-ai-backend"
+version = "0.1.0"
+description = "FieldPulse AI - Real-time Voice-Powered Enterprise Knowledge & Decision Agent Backend"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "UP", "B", "SIM"]
+ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"app/services/seed_service.py" = ["E501"]
+"app/services/gemini_live_service.py" = ["E501"]

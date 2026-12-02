@@ -1,0 +1,35 @@
+[
+  {
+    "incident_id": "INC-7712",
+    "rack_id": "Rack 6",
+    "hardware_model": "Dell PowerEdge R750",
+    "symptom": "Amber LED blinking on PSU Bay 1 with power supply redundancy lost alarm",
+    "root_cause": "Primary 750W PSU internal DC rail failure causing amber blink fault state.",
+    "resolution_steps": "Confirmed AC input feed, hot-swapped failed unit with PSU-750W from HYD warehouse per SOP-402 Page 14, verified solid green LED and redundancy restored.",
+    "replaced_part_id": "PSU-750W",
+    "resolution_time_minutes": 18,
+    "source_system": "ServiceNow RCA (Demo Seed)"
+  },
+  {
+    "incident_id": "INC-7640",
+    "rack_id": "Rack 4",
+    "hardware_model": "Dell PowerEdge R750",
+    "symptom": "Chassis thermal alert and Fan Bay 3 tachometer dropping below 1500 RPM",
+    "root_cause": "Seized cooling fan bearing in Bay 3 causing localized thermal throttling.",
+    "resolution_steps": "Replaced Fan Bay 3 with FAN-MOD-R750 per SOP-318 Page 6 and verified chassis inlet temperature stabilized at 24C.",
+    "replaced_part_id": "FAN-MOD-R750",
+    "resolution_time_minutes": 22,
+    "source_system": "Jira ITSM (Demo Seed)"
+  },
+  {
+    "incident_id": "INC-7589",
+    "rack_id": "Rack 2",
+    "hardware_model": "Cisco Catalyst 9300-48P",
+    "symptom": "Uplink interface TwentyFiveGigE1/0/49 link flapping with RX power -18 dBm",
+    "root_cause": "Degraded SFP28 short-reach laser diode causing intermittent packet drops.",
+    "resolution_steps": "Cleaned LC fiber patch connector and replaced transceiver with SFP28-25G-SR per SOP-511 Page 9.",
+    "replaced_part_id": "SFP28-25G-SR",
+    "resolution_time_minutes": 14,
+    "source_system": "ServiceNow RCA (Demo Seed)"
+  }
+]

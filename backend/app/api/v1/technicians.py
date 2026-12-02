@@ -1,0 +1,34 @@
+"""Technician directory endpoints."""
+
+from fastapi import APIRouter, Depends
+
+from app.dependencies.auth import get_current_technician, get_repository, require_roles
+from app.repositories.interfaces import FieldPulseRepository
+from app.schemas.auth import TechnicianProfile
+from app.services.auth_service import AuthService
+
+router = APIRouter(prefix="/technicians", tags=["Technicians"])
+
+
+@router.get("", response_model=list[TechnicianProfile])
+async def list_technicians(
+    _: TechnicianProfile = Depends(require_roles("lead_engineer", "admin")),
+    repo: FieldPulseRepository = Depends(get_repository),
+) -> list[TechnicianProfile]:
+    """List technician profiles (restricted to lead_engineer and admin)."""
+    return await AuthService(repo).list_profiles()
+
+
+@router.get("/{technician_id}", response_model=TechnicianProfile)
+async def get_technician(
+    technician_id: str,
+    current: TechnicianProfile = Depends(get_current_technician),
+    repo: FieldPulseRepository = Depends(get_repository),
+) -> TechnicianProfile:
+    """Return a technician profile (self or lead/admin)."""
+    if current.technician_id != technician_id and current.role not in {"lead_engineer", "admin"}:
+        # Enforce least privilege when reading another technician's profile
+        from app.core.exceptions import AuthorizationError
+
+        raise AuthorizationError("Technicians can only inspect their own profile")
+    return await AuthService(repo).get_profile(technician_id)
