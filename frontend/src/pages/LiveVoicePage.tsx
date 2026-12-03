@@ -72,6 +72,31 @@ export function LiveVoicePage() {
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioRef = useRef(createAudioDuplexController());
+  const languageRef = useRef(language);
+  languageRef.current = language;
+
+  const setActiveLanguage = (nextLang: string) => {
+    languageRef.current = nextLang;
+    setLanguage(nextLang);
+  };
+
+  const closeSocketSafely = (ws: WebSocket | null, sendEndSignals = true) => {
+    if (!ws) return;
+    ws.onopen = null;
+    ws.onmessage = null;
+    ws.onerror = null;
+    ws.onclose = null;
+    if (sendEndSignals && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type: "audio_stream_end" }));
+      ws.send(JSON.stringify({ type: "end_session" }));
+    }
+    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+      ws.close();
+    }
+    if (wsRef.current === ws) {
+      wsRef.current = null;
+    }
+  };
 
   const waveformBars = useMemo(() => {
     const level = micActive ? Math.min(1, rmsLevel * 7) : 0.05;
@@ -84,7 +109,7 @@ export function LiveVoicePage() {
   useEffect(() => {
     const audio = audioRef.current;
     return () => {
-      wsRef.current?.close();
+      closeSocketSafely(wsRef.current, true);
       void audio.close();
     };
   }, []);
@@ -102,28 +127,32 @@ export function LiveVoicePage() {
 
   const handleServerEvent = (ev: Record<string, unknown>) => {
     const type = String(ev.type || "");
+    const currentLang = languageRef.current;
+
     if (type === "ui_state") {
       setUiState(ev.state as VoiceUiState);
     } else if (type === "session_ready") {
       setConnected(true);
       setErrorBanner(null);
     } else if (type === "language_detected") {
-      setLanguage(String(ev.language || "Hinglish"));
+      setActiveLanguage(String(ev.language || "Hinglish"));
     } else if (type === "interim_input_transcript") {
       setInterimText(String(ev.text || ""));
     } else if (type === "input_transcript") {
       setInterimText("");
-      if (ev.language) setLanguage(String(ev.language));
+      const detectedLang = ev.language ? String(ev.language) : currentLang;
+      if (ev.language) setActiveLanguage(detectedLang);
       appendTranscript({
         speaker: "technician",
         text: String(ev.text || ""),
-        language: String(ev.language || language),
+        language: detectedLang,
       });
     } else if (type === "output_transcript") {
       appendTranscript({
         speaker: "ai",
         text: String(ev.text || ""),
-        language,
+        language: currentLang,
+        wasInterrupted: Boolean(ev.was_interrupted),
       });
     } else if (type === "interrupted") {
       audioRef.current.flushPlayback();
@@ -131,8 +160,51 @@ export function LiveVoicePage() {
       appendTranscript({
         speaker: "system",
         text: "Barge-in detected: stopped previous playback and cancelled stale proposals.",
-        language,
+        language: currentLang,
         wasInterrupted: true,
+      });
+    } else if (type === "proposals_superseded") {
+      setPendingAction(null);
+      const count = Number(ev.count || 0);
+      if (count > 0) {
+        appendTranscript({
+          speaker: "system",
+          text: `Superseded ${count} stale pending proposal(s).`,
+          language: currentLang,
+          wasInterrupted: true,
+        });
+      }
+    } else if (type === "tool_call_cancelled") {
+      audioRef.current.flushPlayback();
+      setPendingAction(null);
+      const ids = Array.isArray(ev.ids) ? ev.ids.map(String).join(", ") : "";
+      appendTranscript({
+        speaker: "system",
+        text: ids
+          ? `Cancelled pending tool call(s) (${ids}) due to interruption.`
+          : "Cancelled pending tool call(s) due to interruption.",
+        language: currentLang,
+        wasInterrupted: true,
+      });
+    } else if (type === "session_resumption_fallback") {
+      setPendingAction(null);
+      const msg = String(
+        ev.message || "Previous session could not be resumed; started a clean session.",
+      );
+      setErrorBanner(msg);
+      appendTranscript({
+        speaker: "system",
+        text: msg,
+        language: currentLang,
+      });
+    } else if (type === "go_away") {
+      const timeLeft = ev.time_left ? ` (${String(ev.time_left)})` : "";
+      const msg = `Gemini Live session expiring soon${timeLeft}. Stop and start a new session to continue.`;
+      setErrorBanner(msg);
+      appendTranscript({
+        speaker: "system",
+        text: msg,
+        language: currentLang,
       });
     } else if (type === "rag_results") {
       setRagResults(ev.data as KnowledgeSearchResponse);
@@ -143,21 +215,23 @@ export function LiveVoicePage() {
       setExecutedResult(null);
     } else if (type === "action_executed") {
       const result = ev.data as ActionExecutionResult;
+      setErrorBanner(null);
       setExecutedResult(result);
       setPendingAction(result.action);
       appendTranscript({
         speaker: "system",
         text: result.message,
-        language,
+        language: currentLang,
       });
     } else if (type === "action_rejected") {
       const result = ev.data as ActionExecutionResult;
+      setErrorBanner(null);
       setExecutedResult(result);
       setPendingAction(null);
       appendTranscript({
         speaker: "system",
         text: result.message,
-        language,
+        language: currentLang,
       });
     } else if (type === "audit_event") {
       setAuditEvents((prev) => [ev.data as AuditLog, ...prev.slice(0, 9)]);
@@ -165,14 +239,29 @@ export function LiveVoicePage() {
       const data = ev.data as Record<string, number>;
       setLatencies((prev) => ({ ...prev, ...data }));
     } else if (type === "error") {
-      setErrorBanner(String(ev.message || "Voice gateway error"));
-      setUiState("error");
+      const msg = String(ev.message || "Voice gateway error");
+      setErrorBanner(msg);
+      if (ev.recoverable === true) {
+        appendTranscript({
+          speaker: "system",
+          text: msg,
+          language: currentLang,
+        });
+      } else {
+        setUiState("error");
+      }
     }
   };
 
   const startVoiceSession = async () => {
     if (!token) return;
+    closeSocketSafely(wsRef.current, true);
+    await audioRef.current.stopCapture();
+    closeSocketSafely(wsRef.current, true);
+    setMicActive(false);
+    setConnected(false);
     setErrorBanner(null);
+
     const newId = `SESS-${Date.now().toString(36).toUpperCase()}`;
     setSessionId(newId);
     setUiState("connecting");
@@ -183,42 +272,57 @@ export function LiveVoicePage() {
     wsRef.current = ws;
 
     ws.onopen = async () => {
+      if (wsRef.current !== ws) return;
       try {
         await audioRef.current.startCapture(
           (pcm16k) => {
-            if (ws.readyState === WebSocket.OPEN) {
+            if (wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
               ws.send(pcm16k);
             }
           },
-          (rms) => setRmsLevel(rms),
+          (rms) => {
+            if (wsRef.current === ws) setRmsLevel(rms);
+          },
           noiseSuppression,
         );
-        setMicActive(true);
+        if (wsRef.current === ws) {
+          setMicActive(true);
+        }
       } catch (err) {
-        setErrorBanner(
-          err instanceof Error
-            ? `Microphone access failed: ${err.message}. You can still send text turns on an active Gemini Live session.`
-            : "Microphone unavailable",
-        );
+        if (wsRef.current === ws) {
+          setErrorBanner(
+            err instanceof Error
+              ? `Microphone access failed: ${err.message}. You can still send text turns on an active Gemini Live session.`
+              : "Microphone unavailable",
+          );
+        }
       }
     };
 
     ws.onmessage = async (event) => {
+      if (wsRef.current !== ws) return;
       if (event.data instanceof ArrayBuffer) {
         await audioRef.current.enqueuePlayback24k(event.data);
         return;
       }
       if (typeof event.data === "string") {
-        handleServerEvent(JSON.parse(event.data) as Record<string, unknown>);
+        try {
+          handleServerEvent(JSON.parse(event.data) as Record<string, unknown>);
+        } catch {
+          setErrorBanner("Received malformed server event payload.");
+        }
       }
     };
 
     ws.onerror = () => {
+      if (wsRef.current !== ws) return;
       setErrorBanner("WebSocket connection error. Verify backend is running on port 8000.");
       setUiState("error");
     };
 
     ws.onclose = () => {
+      if (wsRef.current !== ws) return;
+      wsRef.current = null;
       setConnected(false);
       setMicActive(false);
       void audioRef.current.stopCapture();
@@ -227,11 +331,9 @@ export function LiveVoicePage() {
   };
 
   const stopVoiceSession = async () => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: "end_session" }));
-      wsRef.current.close();
-    }
+    closeSocketSafely(wsRef.current, true);
     await audioRef.current.stopCapture();
+    closeSocketSafely(wsRef.current, true);
     setMicActive(false);
     setConnected(false);
     setUiState("idle");
@@ -246,7 +348,7 @@ export function LiveVoicePage() {
     appendTranscript({
       speaker: "system",
       text: "Technician triggered barge-in — audio queue flushed and stale proposals cancelled.",
-      language,
+      language: languageRef.current,
       wasInterrupted: true,
     });
   };
@@ -266,9 +368,16 @@ export function LiveVoicePage() {
       );
       return;
     }
-    const res = await fieldpulseApi.confirmAction(pendingAction.action_id, sessionId);
-    setExecutedResult(res);
-    setPendingAction(res.action);
+    try {
+      const res = await fieldpulseApi.confirmAction(pendingAction.action_id, sessionId);
+      setErrorBanner(null);
+      setExecutedResult(res);
+      setPendingAction(res.action);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Failed to confirm pending action.",
+      );
+    }
   };
 
   const handleReject = async () => {
@@ -279,9 +388,16 @@ export function LiveVoicePage() {
       );
       return;
     }
-    const res = await fieldpulseApi.rejectAction(pendingAction.action_id);
-    setExecutedResult(res);
-    setPendingAction(null);
+    try {
+      const res = await fieldpulseApi.rejectAction(pendingAction.action_id);
+      setErrorBanner(null);
+      setExecutedResult(res);
+      setPendingAction(null);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Failed to reject pending action.",
+      );
+    }
   };
 
   const stateMeta = UI_STATE_LABELS[uiState];

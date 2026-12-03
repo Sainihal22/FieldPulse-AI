@@ -3,8 +3,10 @@
 import asyncio
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config import _BACKEND_ENV_FILE, Settings
 from app.db.sqlite import SQLiteDatabase
 from app.repositories.sqlite_repo import SQLiteRepository
 from app.services.audit_service import AuditService
@@ -184,3 +186,123 @@ async def test_audit_hash_chain_links_previous_hash(tmp_path: Path) -> None:
     )
     assert first.audit_hash.startswith("sha256:")
     assert second.previous_hash == first.audit_hash
+
+
+def test_settings_loads_backend_env_regardless_of_cwd_and_preserves_precedence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify backend/.env is resolved outside backend/ while CWD .env and OS env override it."""
+    assert _BACKEND_ENV_FILE.name == ".env"
+    assert _BACKEND_ENV_FILE.parent.name == "backend"
+
+    # When CWD has no .env, Settings still instantiates cleanly using backend/.env
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("APP_NAME", raising=False)
+    base_settings = Settings()
+    assert base_settings.gemini_live_model == "gemini-3.8-live"
+
+    # CWD .env overrides backend/.env
+    (tmp_path / ".env").write_text("APP_NAME=FieldPulse CWD Override\n", encoding="utf-8")
+    cwd_settings = Settings()
+    assert cwd_settings.app_name == "FieldPulse CWD Override"
+
+    # OS environment variables override both .env files
+    monkeypatch.setenv("APP_NAME", "FieldPulse Env Override")
+    env_settings = Settings()
+    assert env_settings.app_name == "FieldPulse Env Override"
+
+
+async def test_voice_session_partial_upsert_preserves_omitted_and_clears_explicit_none(
+    tmp_path: Path,
+) -> None:
+    """Verify presence-aware upsert preserves omitted fields and clears explicit None."""
+    db = SQLiteDatabase(tmp_path / "voice_sessions.db")
+    await db.initialize()
+    repo = SQLiteRepository(db)
+
+    # 1. Initial insert
+    await repo.upsert_voice_session(
+        {
+            "session_id": "SESS-PARTIAL-1",
+            "technician_id": "TECH-101",
+            "status": "active",
+            "ui_state": "connecting",
+            "detected_language": "Telugu-English",
+            "started_at": "2026-12-03T08:00:00+00:00",
+        }
+    )
+
+    # 2. Partial update adding resumption_handle preserves language & started_at
+    await repo.upsert_voice_session(
+        {
+            "session_id": "SESS-PARTIAL-1",
+            "technician_id": "TECH-101",
+            "status": "active",
+            "ui_state": "listening",
+            "resumption_handle": "handle-xyz-123",
+        }
+    )
+
+    # 3. Partial update adding asset context preserves resumption_handle & language
+    await repo.upsert_voice_session(
+        {
+            "session_id": "SESS-PARTIAL-1",
+            "technician_id": "TECH-101",
+            "status": "active",
+            "ui_state": "processing",
+            "active_asset_id": "AST-RACK-06",
+            "active_rack_id": "Rack 6",
+        }
+    )
+
+    # 4. Closing session preserves resumption_handle, asset context, and language
+    await repo.upsert_voice_session(
+        {
+            "session_id": "SESS-PARTIAL-1",
+            "technician_id": "TECH-101",
+            "status": "closed",
+            "ui_state": "idle",
+            "ended_at": "2026-12-03T08:05:00+00:00",
+        }
+    )
+
+    mid = await repo.get_voice_session("SESS-PARTIAL-1")
+    assert mid is not None
+    assert mid["status"] == "closed"
+    assert mid["ui_state"] == "idle"
+    assert mid["detected_language"] == "Telugu-English"
+    assert mid["resumption_handle"] == "handle-xyz-123"
+    assert mid["active_asset_id"] == "AST-RACK-06"
+    assert mid["active_rack_id"] == "Rack 6"
+    assert mid["started_at"] == "2026-12-03T08:00:00+00:00"
+    assert mid["ended_at"] == "2026-12-03T08:05:00+00:00"
+
+    # 5. No-op upsert (no mutable fields supplied) preserves everything
+    await repo.upsert_voice_session(
+        {
+            "session_id": "SESS-PARTIAL-1",
+            "technician_id": "TECH-101",
+        }
+    )
+    after_noop = await repo.get_voice_session("SESS-PARTIAL-1")
+    assert after_noop == mid
+
+    # 6. Explicit None clears targeted nullable fields while preserving omitted ones
+    await repo.upsert_voice_session(
+        {
+            "session_id": "SESS-PARTIAL-1",
+            "technician_id": "TECH-101",
+            "resumption_handle": None,
+            "active_asset_id": None,
+            "ended_at": None,
+        }
+    )
+
+    cleared = await repo.get_voice_session("SESS-PARTIAL-1")
+    assert cleared is not None
+    assert cleared["resumption_handle"] is None
+    assert cleared["active_asset_id"] is None
+    assert cleared["ended_at"] is None
+    assert cleared["active_rack_id"] == "Rack 6"
+    assert cleared["detected_language"] == "Telugu-English"
+    assert cleared["status"] == "closed"

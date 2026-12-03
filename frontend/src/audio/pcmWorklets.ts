@@ -54,16 +54,33 @@ class PcmPlaybackProcessor extends AudioWorkletProcessor {
     this._sourceRate = 24000;
     this._ratio = this._sourceRate / sampleRate;
     this._srcPos = 0;
+    this._carryByte = null;
 
     this.port.onmessage = (event) => {
       if (event.data && event.data.type === 'flush') {
         this._queue = [];
         this._current = null;
         this._srcPos = 0;
+        this._carryByte = null;
         return;
       }
       if (event.data && event.data.pcm24k) {
-        this._queue.push(new Int16Array(event.data.pcm24k));
+        const incoming = new Uint8Array(event.data.pcm24k);
+        let bytes = incoming;
+        if (this._carryByte !== null) {
+          bytes = new Uint8Array(incoming.length + 1);
+          bytes[0] = this._carryByte;
+          bytes.set(incoming, 1);
+          this._carryByte = null;
+        }
+        const evenLen = bytes.length - (bytes.length % 2);
+        if (bytes.length % 2 === 1) {
+          this._carryByte = bytes[bytes.length - 1];
+        }
+        if (evenLen >= 2) {
+          const aligned = bytes.slice(0, evenLen);
+          this._queue.push(new Int16Array(aligned.buffer));
+        }
       }
     };
   }
@@ -96,6 +113,27 @@ class PcmPlaybackProcessor extends AudioWorkletProcessor {
 registerProcessor('pcm-playback-processor', PcmPlaybackProcessor);
 `;
 
+export function alignPcm16Buffer(
+  chunk: ArrayBuffer,
+  carryByte: number | null,
+): { alignedBuffer: ArrayBuffer | null; nextCarryByte: number | null } {
+  const incoming = new Uint8Array(chunk);
+  let combined = incoming;
+  if (carryByte !== null) {
+    combined = new Uint8Array(incoming.length + 1);
+    combined[0] = carryByte;
+    combined.set(incoming, 1);
+  }
+  const hasOddByte = combined.byteLength % 2 === 1;
+  const nextCarryByte = hasOddByte ? combined[combined.byteLength - 1] : null;
+  const evenLen = combined.byteLength - (hasOddByte ? 1 : 0);
+  if (evenLen < 2) {
+    return { alignedBuffer: null, nextCarryByte };
+  }
+  const aligned = combined.slice(0, evenLen);
+  return { alignedBuffer: aligned.buffer, nextCarryByte };
+}
+
 export interface AudioDuplexController {
   startCapture: (
     onPcmChunk: (pcm16k: ArrayBuffer) => void,
@@ -115,6 +153,7 @@ export function createAudioDuplexController(): AudioDuplexController {
 
   let playbackCtx: AudioContext | null = null;
   let playbackNode: AudioWorkletNode | null = null;
+  let playbackCarryByte: number | null = null;
 
   const ensurePlayback = async (): Promise<AudioWorkletNode> => {
     if (!playbackCtx) {
@@ -177,16 +216,20 @@ export function createAudioDuplexController(): AudioDuplexController {
     },
 
     async enqueuePlayback24k(pcm24k: ArrayBuffer) {
+      const { alignedBuffer, nextCarryByte } = alignPcm16Buffer(pcm24k, playbackCarryByte);
+      playbackCarryByte = nextCarryByte;
+      if (!alignedBuffer) return;
       const node = await ensurePlayback();
-      const copy = pcm24k.slice(0);
-      node.port.postMessage({ pcm24k: copy }, [copy]);
+      node.port.postMessage({ pcm24k: alignedBuffer }, [alignedBuffer]);
     },
 
     flushPlayback() {
+      playbackCarryByte = null;
       playbackNode?.port.postMessage({ type: "flush" });
     },
 
     async close() {
+      playbackCarryByte = null;
       await this.stopCapture();
       playbackNode?.disconnect();
       playbackNode = null;

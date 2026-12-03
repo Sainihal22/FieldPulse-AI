@@ -9,9 +9,10 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import WebSocket, WebSocketDisconnect
+from fastapi import WebSocket, WebSocketDisconnect, status
 from google import genai
 from google.genai import types
+from pydantic import ValidationError
 
 from app.core.config import Settings
 from app.core.exceptions import AppException
@@ -20,6 +21,8 @@ from app.services.agent_service import AgentToolRouter, build_gemini_tool_declar
 from app.services.confirmation_service import ConfirmationService
 
 logger = logging.getLogger(__name__)
+
+_SESSION_RESUMPTION_MAX_AGE_SECONDS = 7200
 
 FIELDPULSE_SYSTEM_INSTRUCTION = """You are FieldPulse AI, a real-time voice-to-voice Enterprise Knowledge and Decision Agent for data center and field service engineers in India.
 
@@ -48,6 +51,24 @@ def _detect_language_hint(text: str) -> str:
     return "English"
 
 
+def _is_session_handle_stale(session_record: dict[str, Any]) -> bool:
+    """Return True when an existing session's resumption state should not be reused."""
+    if session_record.get("status") == "error":
+        return True
+    if not session_record.get("resumption_handle"):
+        return False
+    ref_ts = session_record.get("ended_at") or session_record.get("started_at")
+    if not ref_ts:
+        return False
+    try:
+        parsed = datetime.fromisoformat(str(ref_ts))
+    except ValueError:
+        return True
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return (datetime.now(UTC) - parsed).total_seconds() > _SESSION_RESUMPTION_MAX_AGE_SECONDS
+
+
 class GeminiLiveGateway:
     """Bridges browser WebSocket audio/events with Gemini Live API session."""
 
@@ -61,63 +82,14 @@ class GeminiLiveGateway:
         self.settings = settings
         self.client_factory = client_factory or (lambda key: genai.Client(api_key=key))
 
-    async def handle_session(
+    def _build_live_config(
         self,
-        websocket: WebSocket,
-        session_id: str,
         technician_id: str,
         technician_name: str,
-    ) -> None:
-        """Run full-duplex WebSocket proxy for a single voice session."""
-        await websocket.accept()
-        now_iso = datetime.now(UTC).isoformat()
-
-        await self.repo.upsert_voice_session(
-            {
-                "session_id": session_id,
-                "technician_id": technician_id,
-                "status": "active",
-                "ui_state": "connecting",
-                "detected_language": "Hinglish",
-                "started_at": now_iso,
-            }
-        )
-        await self._send_json(websocket, {"type": "ui_state", "state": "connecting"})
-
-        if not self.settings.gemini_api_key:
-            err_msg = (
-                "GEMINI_API_KEY is not configured on the backend. "
-                "Add GEMINI_API_KEY to backend/.env to enable real-time Gemini Live API audio."
-            )
-            await self._send_json(
-                websocket,
-                {
-                    "type": "error",
-                    "code": "GEMINI_API_KEY_MISSING",
-                    "message": err_msg,
-                },
-            )
-            await self._send_json(websocket, {"type": "ui_state", "state": "error"})
-            await self.repo.upsert_voice_session(
-                {
-                    "session_id": session_id,
-                    "technician_id": technician_id,
-                    "status": "error",
-                    "ui_state": "error",
-                    "ended_at": datetime.now(UTC).isoformat(),
-                }
-            )
-            await websocket.close(code=1008, reason="GEMINI_API_KEY missing")
-            return
-
-        router = AgentToolRouter(self.repo, self.settings, session_id, technician_id)
-        confirmation = ConfirmationService(self.repo, self.settings)
-        client = self.client_factory(self.settings.gemini_api_key)
-
-        existing_session = await self.repo.get_voice_session(session_id)
-        resumption_handle = existing_session.get("resumption_handle") if existing_session else None
-
-        config = types.LiveConnectConfig(
+        resumption_handle: str | None,
+    ) -> types.LiveConnectConfig:
+        """Construct Gemini Live session configuration."""
+        return types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
@@ -147,18 +119,187 @@ class GeminiLiveGateway:
             else types.SessionResumptionConfig(),
         )
 
-        last_user_audio_ts = time.perf_counter()
+    async def handle_session(
+        self,
+        websocket: WebSocket,
+        session_id: str,
+        technician_id: str,
+        technician_name: str,
+    ) -> None:
+        """Run full-duplex WebSocket proxy for a single voice session."""
+        # Retrieve existing session BEFORE accepting/upserting so resumption handles are preserved
+        # and unauthorized cross-technician session attach attempts are rejected upfront.
+        existing_session = await self.repo.get_voice_session(session_id)
+        if existing_session and existing_session["technician_id"] != technician_id:
+            await websocket.close(
+                code=status.WS_1008_POLICY_VIOLATION,
+                reason="Voice session belongs to another technician",
+            )
+            return
 
-        try:
+        await websocket.accept()
+        now_iso = datetime.now(UTC).isoformat()
+        confirmation = ConfirmationService(self.repo, self.settings)
+
+        resumption_handle: str | None = None
+        if existing_session:
+            if _is_session_handle_stale(existing_session):
+                await confirmation.supersede_session_actions(session_id)
+                await self.repo.upsert_voice_session(
+                    {
+                        "session_id": session_id,
+                        "technician_id": technician_id,
+                        "status": "active",
+                        "ui_state": "connecting",
+                        "resumption_handle": None,
+                        "ended_at": None,
+                    }
+                )
+            else:
+                resumption_handle = existing_session.get("resumption_handle")
+                await self.repo.upsert_voice_session(
+                    {
+                        "session_id": session_id,
+                        "technician_id": technician_id,
+                        "status": "active",
+                        "ui_state": "connecting",
+                        "ended_at": None,
+                    }
+                )
+        else:
+            await self.repo.upsert_voice_session(
+                {
+                    "session_id": session_id,
+                    "technician_id": technician_id,
+                    "status": "active",
+                    "ui_state": "connecting",
+                    "detected_language": "Hinglish",
+                    "started_at": now_iso,
+                }
+            )
+
+        await self._send_json(websocket, {"type": "ui_state", "state": "connecting"})
+
+        if not self.settings.gemini_api_key:
+            err_msg = (
+                "GEMINI_API_KEY is not configured on the backend. "
+                "Add GEMINI_API_KEY to backend/.env to enable real-time Gemini Live API audio."
+            )
+            await self._send_json(
+                websocket,
+                {
+                    "type": "error",
+                    "code": "GEMINI_API_KEY_MISSING",
+                    "message": err_msg,
+                },
+            )
+            await self._send_json(websocket, {"type": "ui_state", "state": "error"})
+            await self.repo.upsert_voice_session(
+                {
+                    "session_id": session_id,
+                    "technician_id": technician_id,
+                    "status": "error",
+                    "ui_state": "error",
+                    "resumption_handle": None,
+                    "ended_at": datetime.now(UTC).isoformat(),
+                }
+            )
+            await websocket.close(code=1008, reason="GEMINI_API_KEY missing")
+            return
+
+        router = AgentToolRouter(self.repo, self.settings, session_id, technician_id)
+        client = self.client_factory(self.settings.gemini_api_key)
+        initial_language = str((existing_session or {}).get("detected_language") or "Hinglish")
+        had_fatal_error = False
+        session_ready_sent = False
+
+        async def _connect_and_bridge(handle: str | None) -> None:
+            nonlocal session_ready_sent
+            session_ready_sent = False
+            config = self._build_live_config(technician_id, technician_name, handle)
+            last_user_audio_ts = time.perf_counter()
+            active_language = initial_language
+            input_buffer: list[str] = []
+            output_buffer: list[str] = []
+            cancelled_call_ids: set[str] = set()
+
+            async def flush_input_buffer() -> None:
+                nonlocal active_language
+                if not input_buffer:
+                    return
+                full_text = "".join(input_buffer).strip()
+                input_buffer.clear()
+                if not full_text:
+                    return
+                lang = _detect_language_hint(full_text)
+                active_language = lang
+                await self.repo.upsert_voice_session(
+                    {
+                        "session_id": session_id,
+                        "technician_id": technician_id,
+                        "detected_language": lang,
+                    }
+                )
+                await self._send_json(
+                    websocket, {"type": "language_detected", "language": lang}
+                )
+                await self._send_json(
+                    websocket,
+                    {
+                        "type": "input_transcript",
+                        "text": full_text,
+                        "language": lang,
+                    },
+                )
+                await self.repo.append_conversation_message(
+                    {
+                        "session_id": session_id,
+                        "speaker": "technician",
+                        "text": full_text,
+                        "language": lang,
+                    }
+                )
+
+            async def flush_output_buffer(was_interrupted: bool = False) -> None:
+                if not output_buffer:
+                    return
+                full_text = "".join(output_buffer).strip()
+                output_buffer.clear()
+                if not full_text:
+                    return
+                pending_now = await self.repo.list_pending_actions(
+                    session_id=session_id, status="PENDING"
+                )
+                await self._send_json(
+                    websocket,
+                    {
+                        "type": "output_transcript",
+                        "text": full_text,
+                        "was_interrupted": was_interrupted,
+                    },
+                )
+                await self.repo.append_conversation_message(
+                    {
+                        "session_id": session_id,
+                        "speaker": "ai",
+                        "text": full_text,
+                        "language": active_language,
+                        "was_interrupted": was_interrupted,
+                        "is_read_back": bool(pending_now),
+                    }
+                )
+
             async with client.aio.live.connect(
                 model=self.settings.gemini_live_model, config=config
             ) as live_session:
+                session_ready_sent = True
                 await self._send_json(
                     websocket,
                     {
                         "type": "session_ready",
                         "session_id": session_id,
                         "model": self.settings.gemini_live_model,
+                        "resumed": bool(handle),
                     },
                 )
                 await self._send_json(websocket, {"type": "ui_state", "state": "listening"})
@@ -166,7 +307,7 @@ class GeminiLiveGateway:
                 stop_event = asyncio.Event()
 
                 async def upstream_loop() -> None:
-                    nonlocal last_user_audio_ts
+                    nonlocal active_language, last_user_audio_ts
                     try:
                         while not stop_event.is_set():
                             msg = await websocket.receive()
@@ -181,15 +322,37 @@ class GeminiLiveGateway:
                                     )
                                 )
                             elif "text" in msg and msg["text"] is not None:
-                                payload = json.loads(msg["text"])
+                                try:
+                                    payload = json.loads(msg["text"])
+                                except json.JSONDecodeError:
+                                    await self._send_json(
+                                        websocket,
+                                        {
+                                            "type": "error",
+                                            "code": "INVALID_JSON",
+                                            "message": "Malformed JSON control frame",
+                                            "recoverable": True,
+                                        },
+                                    )
+                                    continue
+
                                 ev_type = payload.get("type")
                                 if ev_type == "text_input":
                                     last_user_audio_ts = time.perf_counter()
                                     text_val = str(payload.get("text", "")).strip()
                                     if text_val:
                                         lang = _detect_language_hint(text_val)
+                                        active_language = lang
+                                        await self.repo.upsert_voice_session(
+                                            {
+                                                "session_id": session_id,
+                                                "technician_id": technician_id,
+                                                "detected_language": lang,
+                                            }
+                                        )
                                         await self._send_json(
-                                            websocket, {"type": "language_detected", "language": lang}
+                                            websocket,
+                                            {"type": "language_detected", "language": lang},
                                         )
                                         await self.repo.append_conversation_message(
                                             {
@@ -209,12 +372,24 @@ class GeminiLiveGateway:
                                     )
                                 elif ev_type == "confirm_action":
                                     action_id = str(payload.get("action_id", ""))
-                                    res = await confirmation.confirm_action(
-                                        action_id=action_id,
-                                        technician_id=technician_id,
-                                        session_id=session_id,
-                                        source="ui",
-                                    )
+                                    try:
+                                        res = await confirmation.confirm_action(
+                                            action_id=action_id,
+                                            technician_id=technician_id,
+                                            session_id=session_id,
+                                            source="ui",
+                                        )
+                                    except AppException as app_err:
+                                        await self._send_json(
+                                            websocket,
+                                            {
+                                                "type": "error",
+                                                "code": app_err.error_code,
+                                                "message": app_err.message,
+                                                "recoverable": True,
+                                            },
+                                        )
+                                        continue
                                     await self._send_json(
                                         websocket,
                                         {"type": "action_executed", "data": res.model_dump()},
@@ -235,11 +410,24 @@ class GeminiLiveGateway:
                                     )
                                 elif ev_type == "reject_action":
                                     action_id = str(payload.get("action_id", ""))
-                                    rej = await confirmation.reject_action(
-                                        action_id=action_id,
-                                        technician_id=technician_id,
-                                        source="ui",
-                                    )
+                                    try:
+                                        rej = await confirmation.reject_action(
+                                            action_id=action_id,
+                                            technician_id=technician_id,
+                                            source="ui",
+                                            session_id=session_id,
+                                        )
+                                    except AppException as app_err:
+                                        await self._send_json(
+                                            websocket,
+                                            {
+                                                "type": "error",
+                                                "code": app_err.error_code,
+                                                "message": app_err.message,
+                                                "recoverable": True,
+                                            },
+                                        )
+                                        continue
                                     await self._send_json(
                                         websocket,
                                         {"type": "action_rejected", "data": rej.model_dump()},
@@ -268,21 +456,58 @@ class GeminiLiveGateway:
                                 )
 
                             res_upd = getattr(response, "session_resumption_update", None)
-                            if res_upd and getattr(res_upd, "new_handle", None):
-                                await self.repo.upsert_voice_session(
+                            if res_upd:
+                                is_resumable = getattr(res_upd, "resumable", None)
+                                if is_resumable is False:
+                                    await self.repo.upsert_voice_session(
+                                        {
+                                            "session_id": session_id,
+                                            "technician_id": technician_id,
+                                            "resumption_handle": None,
+                                        }
+                                    )
+                                elif getattr(res_upd, "new_handle", None):
+                                    await self.repo.upsert_voice_session(
+                                        {
+                                            "session_id": session_id,
+                                            "technician_id": technician_id,
+                                            "status": "active",
+                                            "ui_state": "listening",
+                                            "resumption_handle": res_upd.new_handle,
+                                        }
+                                    )
+
+                            tool_cancel = getattr(response, "tool_call_cancellation", None)
+                            if tool_cancel and getattr(tool_cancel, "ids", None):
+                                cancelled_ids = [str(cid) for cid in tool_cancel.ids]
+                                cancelled_call_ids.update(cancelled_ids)
+                                await flush_input_buffer()
+                                await flush_output_buffer(was_interrupted=True)
+                                sup = await confirmation.supersede_session_actions(session_id)
+                                await self._send_json(
+                                    websocket,
                                     {
-                                        "session_id": session_id,
-                                        "technician_id": technician_id,
-                                        "status": "active",
-                                        "ui_state": "listening",
-                                        "resumption_handle": res_upd.new_handle,
-                                    }
+                                        "type": "tool_call_cancelled",
+                                        "ids": cancelled_ids,
+                                        "superseded_actions": sup,
+                                    },
+                                )
+                                await self._send_json(
+                                    websocket, {"type": "ui_state", "state": "listening"}
                                 )
 
                             content = getattr(response, "server_content", None)
                             if content:
+                                if getattr(content, "output_transcription", None):
+                                    out_txt = content.output_transcription.text
+                                    if out_txt:
+                                        await flush_input_buffer()
+                                        output_buffer.append(out_txt)
+
                                 if getattr(content, "interrupted", False) is True:
                                     first_audio_in_turn = True
+                                    await flush_input_buffer()
+                                    await flush_output_buffer(was_interrupted=True)
                                     sup = await confirmation.supersede_session_actions(session_id)
                                     await self._send_json(
                                         websocket,
@@ -306,25 +531,10 @@ class GeminiLiveGateway:
                                 if getattr(content, "input_transcription", None):
                                     in_txt = content.input_transcription.text
                                     if in_txt:
-                                        lang = _detect_language_hint(in_txt)
-                                        await self._send_json(
-                                            websocket,
-                                            {
-                                                "type": "input_transcript",
-                                                "text": in_txt,
-                                                "language": lang,
-                                            },
-                                        )
-                                        await self.repo.append_conversation_message(
-                                            {
-                                                "session_id": session_id,
-                                                "speaker": "technician",
-                                                "text": in_txt,
-                                                "language": lang,
-                                            }
-                                        )
+                                        input_buffer.append(in_txt)
 
                                 if getattr(content, "model_turn", None) and content.model_turn.parts:
+                                    await flush_input_buffer()
                                     for part in content.model_turn.parts:
                                         if (
                                             getattr(part, "inline_data", None)
@@ -350,24 +560,10 @@ class GeminiLiveGateway:
                                                 )
                                             await websocket.send_bytes(part.inline_data.data)
 
-                                if getattr(content, "output_transcription", None):
-                                    out_txt = content.output_transcription.text
-                                    if out_txt:
-                                        await self._send_json(
-                                            websocket,
-                                            {"type": "output_transcript", "text": out_txt},
-                                        )
-                                        await self.repo.append_conversation_message(
-                                            {
-                                                "session_id": session_id,
-                                                "speaker": "ai",
-                                                "text": out_txt,
-                                                "language": "Hinglish",
-                                            }
-                                        )
-
                                 if getattr(content, "turn_complete", False):
                                     first_audio_in_turn = True
+                                    await flush_input_buffer()
+                                    await flush_output_buffer(was_interrupted=False)
                                     await self._send_json(websocket, {"type": "turn_complete"})
                                     await self._send_json(
                                         websocket, {"type": "ui_state", "state": "listening"}
@@ -375,8 +571,13 @@ class GeminiLiveGateway:
 
                             tool_call = getattr(response, "tool_call", None)
                             if tool_call and getattr(tool_call, "function_calls", None):
+                                await flush_input_buffer()
                                 func_responses: list[types.FunctionResponse] = []
                                 for call in tool_call.function_calls:
+                                    call_id_str = str(call.id) if call.id is not None else ""
+                                    if call_id_str and call_id_str in cancelled_call_ids:
+                                        cancelled_call_ids.discard(call_id_str)
+                                        continue
                                     try:
                                         res_data, ui_events = await router.execute_tool(
                                             call.name, dict(call.args or {})
@@ -385,6 +586,15 @@ class GeminiLiveGateway:
                                         res_data = {
                                             "error": app_err.message,
                                             "error_code": app_err.error_code,
+                                        }
+                                        ui_events = []
+                                    except ValidationError as val_err:
+                                        res_data = {
+                                            "error": (
+                                                f"Invalid arguments for '{call.name}': "
+                                                f"{val_err.errors(include_url=False)}"
+                                            ),
+                                            "error_code": "VALIDATION_ERROR",
                                         }
                                         ui_events = []
                                     for ev in ui_events:
@@ -396,29 +606,68 @@ class GeminiLiveGateway:
                                             response=res_data,
                                         )
                                     )
-                                await live_session.send_tool_response(
-                                    function_responses=func_responses
-                                )
+                                if func_responses:
+                                    await live_session.send_tool_response(
+                                        function_responses=func_responses
+                                    )
                         if not received_any:
                             await asyncio.sleep(0.02)
 
                 up_task = asyncio.create_task(upstream_loop())
                 down_task = asyncio.create_task(downstream_loop())
-                done, pending = await asyncio.wait(
-                    [up_task, down_task], return_when=asyncio.FIRST_COMPLETED
+                try:
+                    done, pending = await asyncio.wait(
+                        [up_task, down_task], return_when=asyncio.FIRST_COMPLETED
+                    )
+                    for task in pending:
+                        task.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await task
+                    for task in done:
+                        exc = task.exception()
+                        if exc and not isinstance(exc, WebSocketDisconnect):
+                            raise exc
+                finally:
+                    with contextlib.suppress(Exception):
+                        await flush_input_buffer()
+                    with contextlib.suppress(Exception):
+                        await flush_output_buffer(was_interrupted=True)
+
+        try:
+            try:
+                await _connect_and_bridge(resumption_handle)
+            except WebSocketDisconnect:
+                raise
+            except Exception as exc:
+                if not resumption_handle or session_ready_sent:
+                    raise
+                logger.warning(
+                    "Session resumption failed for %s (%s); falling back to clean session",
+                    session_id,
+                    exc,
                 )
-                for task in pending:
-                    task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
-                for task in done:
-                    exc = task.exception()
-                    if exc and not isinstance(exc, WebSocketDisconnect):
-                        raise exc
+                await self.repo.upsert_voice_session(
+                    {
+                        "session_id": session_id,
+                        "technician_id": technician_id,
+                        "resumption_handle": None,
+                    }
+                )
+                superseded = await confirmation.supersede_session_actions(session_id)
+                await self._send_json(
+                    websocket,
+                    {
+                        "type": "session_resumption_fallback",
+                        "superseded_actions": superseded,
+                        "message": "Previous session could not be resumed; started a clean session.",
+                    },
+                )
+                await _connect_and_bridge(None)
 
         except WebSocketDisconnect:
             logger.info("Voice WebSocket disconnected for session %s", session_id)
         except Exception as exc:
+            had_fatal_error = True
             logger.exception("Gemini Live gateway error in session %s", session_id)
             with contextlib.suppress(Exception):
                 await self._send_json(
@@ -426,15 +675,30 @@ class GeminiLiveGateway:
                     {"type": "error", "code": "LIVE_GATEWAY_ERROR", "message": str(exc)},
                 )
         finally:
-            await self.repo.upsert_voice_session(
-                {
-                    "session_id": session_id,
-                    "technician_id": technician_id,
-                    "status": "closed",
-                    "ui_state": "idle",
-                    "ended_at": datetime.now(UTC).isoformat(),
-                }
-            )
+            ended_iso = datetime.now(UTC).isoformat()
+            if had_fatal_error:
+                with contextlib.suppress(Exception):
+                    await confirmation.supersede_session_actions(session_id)
+                await self.repo.upsert_voice_session(
+                    {
+                        "session_id": session_id,
+                        "technician_id": technician_id,
+                        "status": "error",
+                        "ui_state": "error",
+                        "resumption_handle": None,
+                        "ended_at": ended_iso,
+                    }
+                )
+            else:
+                await self.repo.upsert_voice_session(
+                    {
+                        "session_id": session_id,
+                        "technician_id": technician_id,
+                        "status": "closed",
+                        "ui_state": "idle",
+                        "ended_at": ended_iso,
+                    }
+                )
 
     @staticmethod
     async def _send_json(websocket: WebSocket, payload: dict[str, Any]) -> None:

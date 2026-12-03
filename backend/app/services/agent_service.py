@@ -367,6 +367,7 @@ class AgentToolRouter:
                 technician_id=self.technician_id,
                 reason=parsed.reason,
                 source="voice",
+                session_id=self.session_id,
             )
             ui_events.append({"type": "action_rejected", "data": rej_res.model_dump()})
             ui_events.append({"type": "ui_state", "state": "listening"})

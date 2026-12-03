@@ -4,6 +4,7 @@ import io
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
@@ -57,9 +58,18 @@ def test_cross_language_rag_returns_sop402_page14_and_inc7712(
 
 
 def test_pdf_upload_validation_and_indexing(
-    client: TestClient, auth_headers: dict[str, str]
+    client: TestClient,
+    auth_headers: dict[str, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify upload rejects non-PDFs and indexes valid PDFs with page metadata."""
+    """Verify upload rejects non-PDFs and indexes valid PDFs in an isolated upload dir."""
+    upload_dir = tmp_path / "uploads"
+    monkeypatch.setattr(
+        "app.api.v1.knowledge.get_settings",
+        lambda: Settings(local_upload_dir=str(upload_dir)),
+    )
+
     bad_ext = client.post(
         "/api/v1/knowledge/upload",
         headers=auth_headers,
@@ -86,6 +96,7 @@ def test_pdf_upload_validation_and_indexing(
     assert ok.status_code == 201
     doc_id = ok.json()["document_id"]
     assert ok.json()["total_pages"] == 1
+    assert len(list(upload_dir.glob("*.pdf"))) == 1
 
     search = client.post(
         "/api/v1/knowledge/search",

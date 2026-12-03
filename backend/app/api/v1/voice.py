@@ -5,7 +5,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, WebSocket, status
 
 from app.core.config import get_settings
-from app.core.exceptions import AuthenticationError
+from app.core.exceptions import AuthenticationError, AuthorizationError, NotFoundError
 from app.core.security import decode_access_token
 from app.dependencies.auth import get_current_technician, get_repository
 from app.repositories.interfaces import FieldPulseRepository
@@ -17,20 +17,31 @@ router = APIRouter(prefix="/voice", tags=["Live Voice Assistant"])
 
 @router.get("/sessions")
 async def list_voice_sessions(
-    _: TechnicianProfile = Depends(get_current_technician),
+    current: TechnicianProfile = Depends(get_current_technician),
     repo: FieldPulseRepository = Depends(get_repository),
 ) -> list[dict[str, Any]]:
-    """List recent voice sessions."""
-    return await repo.list_voice_sessions(limit=25)
+    """List recent voice sessions (all for lead_engineer/admin, own for technician)."""
+    sessions = await repo.list_voice_sessions(limit=25)
+    if current.role in {"lead_engineer", "admin"}:
+        return sessions
+    return [s for s in sessions if s["technician_id"] == current.technician_id]
 
 
 @router.get("/sessions/{session_id}/messages")
 async def get_session_messages(
     session_id: str,
-    _: TechnicianProfile = Depends(get_current_technician),
+    current: TechnicianProfile = Depends(get_current_technician),
     repo: FieldPulseRepository = Depends(get_repository),
 ) -> list[dict[str, Any]]:
-    """Fetch conversation transcript messages for a session."""
+    """Fetch conversation transcript messages for a session (owner or lead_engineer/admin)."""
+    session = await repo.get_voice_session(session_id)
+    if not session:
+        raise NotFoundError("VoiceSession", session_id)
+    if (
+        session["technician_id"] != current.technician_id
+        and current.role not in {"lead_engineer", "admin"}
+    ):
+        raise AuthorizationError("Technicians can only inspect their own voice session messages")
     return await repo.list_conversation_messages(session_id)
 
 

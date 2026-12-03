@@ -818,21 +818,31 @@ class SQLiteRepository:
 
     # --- Voice Sessions & Messages ---
     async def upsert_voice_session(self, record: dict[str, Any]) -> None:
+        # Update only keys explicitly supplied in `record` so omitted fields are preserved
+        # while explicit None values clear nullable columns (matching Firestore merge=True).
+        updatable_cols = (
+            "status",
+            "ui_state",
+            "detected_language",
+            "active_asset_id",
+            "active_rack_id",
+            "resumption_handle",
+            "started_at",
+            "ended_at",
+        )
+        update_clauses = [f"{col} = excluded.{col}" for col in updatable_cols if col in record]
+        conflict_action = (
+            f"DO UPDATE SET {', '.join(update_clauses)}" if update_clauses else "DO NOTHING"
+        )
+
         async with self.db.write_transaction() as conn:
             await conn.execute(
-                """
+                f"""
                 INSERT INTO voice_sessions (
                     session_id, technician_id, status, ui_state, detected_language,
                     active_asset_id, active_rack_id, resumption_handle, started_at, ended_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(session_id) DO UPDATE SET
-                    status = excluded.status,
-                    ui_state = excluded.ui_state,
-                    detected_language = excluded.detected_language,
-                    active_asset_id = excluded.active_asset_id,
-                    active_rack_id = excluded.active_rack_id,
-                    resumption_handle = excluded.resumption_handle,
-                    ended_at = excluded.ended_at
+                ON CONFLICT(session_id) {conflict_action}
                 """,
                 (
                     record["session_id"],

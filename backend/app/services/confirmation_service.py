@@ -238,6 +238,7 @@ class ConfirmationService:
         technician_id: str,
         reason: str = "Technician declined",
         source: str = "ui",
+        session_id: str | None = None,
     ) -> ActionExecutionResult:
         """Reject a pending action without modifying inventory or creating work orders."""
         raw = await self.repo.get_pending_action(action_id)
@@ -245,6 +246,8 @@ class ConfirmationService:
             raise NotFoundError("PendingAction", action_id)
         if raw["technician_id"] != technician_id:
             raise AuthorizationError("Cannot reject another technician's pending action")
+        if session_id and raw["session_id"] != session_id:
+            raise ConflictError("Pending action does not belong to the active voice session")
         if raw["status"] != "PENDING":
             raise ConflictError(
                 f"Pending action {action_id} cannot be rejected (status={raw['status']})"

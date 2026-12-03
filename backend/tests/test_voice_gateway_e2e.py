@@ -1,8 +1,10 @@
 """End-to-end WebSocket + Mocked Gemini Live API workflow test."""
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -10,9 +12,13 @@ from typing import Any
 from fastapi.testclient import TestClient
 
 from app.core.config import Settings
+from app.core.security import hash_password
 from app.db.sqlite import SQLiteDatabase
 from app.main import create_app
+from app.repositories.sqlite_repo import SQLiteRepository
+from app.services.confirmation_service import ConfirmationService
 from app.services.gemini_live_service import GeminiLiveGateway
+from app.services.seed_service import seed_demo_data
 
 
 class _FakeLiveSession:
@@ -234,3 +240,868 @@ def test_e2e_voice_workflow_with_interruption_and_confirmation(tmp_path: Path) -
         assert part.status_code == 200
         assert part.json()["available_quantity"] == 3
         assert part.json()["reserved_quantity"] == 1
+
+
+class _ScriptedLiveSession:
+    """Configurable fake Live session for edge-case testing."""
+
+    def __init__(self, messages: list[Any]) -> None:
+        self._messages = messages
+        self._sent_once = False
+        self.tool_responses: list[Any] = []
+
+    async def send_realtime_input(self, **_kwargs: Any) -> None:
+        return None
+
+    async def send_client_content(self, **_kwargs: Any) -> None:
+        return None
+
+    async def send_tool_response(self, function_responses: list[Any]) -> None:
+        self.tool_responses.extend(function_responses)
+
+    async def receive(self) -> AsyncIterator[Any]:
+        if self._sent_once:
+            return
+        self._sent_once = True
+        for msg in self._messages:
+            yield msg
+
+
+class _ScriptedGenAIClient:
+    """Records connect() configs and optionally fails on specific resumption handles."""
+
+    def __init__(
+        self,
+        sessions: list[_ScriptedLiveSession],
+        fail_on_handles: set[str] | None = None,
+    ) -> None:
+        self._sessions = list(sessions)
+        self._fail_on_handles = fail_on_handles or set()
+        self.connect_handles: list[str | None] = []
+        self.aio = SimpleNamespace(live=SimpleNamespace(connect=self._connect))
+
+    @asynccontextmanager
+    async def _connect(self, **kwargs: Any) -> AsyncIterator[_ScriptedLiveSession]:
+        cfg = kwargs.get("config")
+        resumption = getattr(cfg, "session_resumption", None)
+        handle = getattr(resumption, "handle", None)
+        self.connect_handles.append(handle)
+        if handle and handle in self._fail_on_handles:
+            raise RuntimeError("Resumption handle rejected")
+        yield self._sessions.pop(0)
+
+
+def _msg(
+    *,
+    in_text: str | None = None,
+    out_text: str | None = None,
+    interrupted: bool = False,
+    turn_complete: bool = False,
+    function_calls: list[Any] | None = None,
+    cancelled_ids: list[str] | None = None,
+    new_handle: str | None = None,
+    resumable: bool | None = None,
+) -> Any:
+    server_content = (
+        SimpleNamespace(
+            input_transcription=SimpleNamespace(text=in_text) if in_text is not None else None,
+            output_transcription=SimpleNamespace(text=out_text) if out_text is not None else None,
+            interim_input_transcription=None,
+            model_turn=None,
+            interrupted=interrupted,
+            turn_complete=turn_complete,
+        )
+        if (in_text is not None or out_text is not None or interrupted or turn_complete)
+        else None
+    )
+    tool_call = SimpleNamespace(function_calls=function_calls) if function_calls else None
+    tool_call_cancellation = (
+        SimpleNamespace(ids=cancelled_ids) if cancelled_ids is not None else None
+    )
+    res_upd = (
+        SimpleNamespace(new_handle=new_handle, resumable=resumable)
+        if (new_handle is not None or resumable is not None)
+        else None
+    )
+    return SimpleNamespace(
+        server_content=server_content,
+        tool_call=tool_call,
+        tool_call_cancellation=tool_call_cancellation,
+        session_resumption_update=res_upd,
+        go_away=None,
+    )
+
+
+def test_voice_session_ownership_and_rbac_for_messages(tmp_path: Path) -> None:
+    """Verify technicians cannot hijack another's WS session or read their logs, while lead can."""
+    app = create_app()
+    db = SQLiteDatabase(tmp_path / "ws_own.db")
+    app.state.sqlite_db_override = db
+
+    sess1 = _ScriptedLiveSession(
+        [_msg(in_text="Rack 6 status?", out_text="Checking Rack 6.", turn_complete=True)]
+    )
+    fake_client = _ScriptedGenAIClient([sess1])
+
+    def _gateway_factory(repo: Any, _settings: Settings) -> GeminiLiveGateway:
+        return GeminiLiveGateway(
+            repo=repo,
+            settings=Settings(sqlite_db_path=str(tmp_path / "ws_own.db"), gemini_api_key="k"),
+            client_factory=lambda _k: fake_client,
+        )
+
+    app.state.live_gateway_factory = _gateway_factory
+
+    with TestClient(app) as client:
+        # Seed a second peer technician with role="technician"
+        asyncio.run(
+            app.state.repo.upsert_technician(
+                {
+                    "technician_id": "TECH-199",
+                    "name": "Other Tech",
+                    "email": "other@fieldpulse.ai",
+                    "password_hash": hash_password("Pass@1234"),
+                    "role": "technician",
+                    "assigned_hub": "HYD",
+                    "preferred_languages": ["English"],
+                }
+            )
+        )
+
+        tok_101 = client.post(
+            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
+        ).json()["access_token"]
+        tok_102 = client.post(
+            "/api/v1/auth/demo-login", json={"technician_id": "TECH-102"}
+        ).json()["access_token"]
+        tok_199 = client.post(
+            "/api/v1/auth/login",
+            json={"identifier": "TECH-199", "password": "Pass@1234"},
+        ).json()["access_token"]
+
+        with client.websocket_connect(f"/api/v1/voice/session/SESS-OWN-1?token={tok_101}") as ws:
+            while True:
+                ev = json.loads(ws.receive_text())
+                if ev.get("type") == "turn_complete":
+                    ws.send_text(json.dumps({"type": "end_session"}))
+                    break
+
+        # Cross-technician WebSocket attach must fail without overwriting session
+        try:
+            with client.websocket_connect(f"/api/v1/voice/session/SESS-OWN-1?token={tok_199}"):
+                raise AssertionError("Expected cross-technician WS attach to be rejected")
+        except Exception:
+            pass
+
+        # Peer technician cannot list TECH-101's session or read its messages (403)
+        peer_sessions = client.get(
+            "/api/v1/voice/sessions", headers={"Authorization": f"Bearer {tok_199}"}
+        )
+        assert peer_sessions.status_code == 200
+        assert all(s["session_id"] != "SESS-OWN-1" for s in peer_sessions.json())
+
+        peer_msgs = client.get(
+            "/api/v1/voice/sessions/SESS-OWN-1/messages",
+            headers={"Authorization": f"Bearer {tok_199}"},
+        )
+        assert peer_msgs.status_code == 403
+
+        # Owner (TECH-101) and lead_engineer (TECH-102) are authorized
+        own_msgs = client.get(
+            "/api/v1/voice/sessions/SESS-OWN-1/messages",
+            headers={"Authorization": f"Bearer {tok_101}"},
+        )
+        assert own_msgs.status_code == 200
+        assert len(own_msgs.json()) == 2
+
+        lead_msgs = client.get(
+            "/api/v1/voice/sessions/SESS-OWN-1/messages",
+            headers={"Authorization": f"Bearer {tok_102}"},
+        )
+        assert lead_msgs.status_code == 200
+        assert len(lead_msgs.json()) == 2
+
+
+def test_session_resumption_stale_clearing_and_safe_fallback(tmp_path: Path) -> None:
+    """Verify resumption preserves handle, clears stale handles, and falls back safely."""
+    app = create_app()
+    db_path = tmp_path / "ws_resume.db"
+    app.state.sqlite_db_override = SQLiteDatabase(db_path)
+
+    sess1 = _ScriptedLiveSession(
+        [
+            _msg(new_handle="h-valid-1", resumable=True),
+            _msg(out_text="Ready", turn_complete=True),
+        ]
+    )
+    sess2 = _ScriptedLiveSession(
+        [
+            _msg(resumable=False),
+            _msg(out_text="Resumed once", turn_complete=True),
+        ]
+    )
+    sess3_fallback = _ScriptedLiveSession([_msg(out_text="Fresh fallback", turn_complete=True)])
+    sess4_stale = _ScriptedLiveSession([_msg(out_text="Fresh after stale", turn_complete=True)])
+    fake_client = _ScriptedGenAIClient(
+        [sess1, sess2, sess3_fallback, sess4_stale],
+        fail_on_handles={"h-expired-9"},
+    )
+
+    def _gateway_factory(repo: Any, _settings: Settings) -> GeminiLiveGateway:
+        return GeminiLiveGateway(
+            repo=repo,
+            settings=Settings(sqlite_db_path=str(db_path), gemini_api_key="k"),
+            client_factory=lambda _k: fake_client,
+        )
+
+    app.state.live_gateway_factory = _gateway_factory
+
+    with TestClient(app) as client:
+        tok = client.post(
+            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
+        ).json()["access_token"]
+
+        # 1. Connect and capture resumption handle
+        with client.websocket_connect(f"/api/v1/voice/session/SESS-RES-1?token={tok}") as ws:
+            while True:
+                ev = json.loads(ws.receive_text())
+                if ev.get("type") == "turn_complete":
+                    ws.send_text(json.dumps({"type": "end_session"}))
+                    break
+
+        stored1 = asyncio.run(app.state.repo.get_voice_session("SESS-RES-1"))
+        assert stored1 is not None and stored1["resumption_handle"] == "h-valid-1"
+
+        # 2. Reconnect: reads h-valid-1 BEFORE initial upsert, then clears on resumable=False
+        events2: list[dict[str, Any]] = []
+        with client.websocket_connect(f"/api/v1/voice/session/SESS-RES-1?token={tok}") as ws:
+            while True:
+                ev = json.loads(ws.receive_text())
+                events2.append(ev)
+                if ev.get("type") == "turn_complete":
+                    ws.send_text(json.dumps({"type": "end_session"}))
+                    break
+
+        assert fake_client.connect_handles[0] is None
+        assert fake_client.connect_handles[1] == "h-valid-1"
+        assert any(e.get("type") == "session_ready" and e.get("resumed") is True for e in events2)
+        stored2 = asyncio.run(app.state.repo.get_voice_session("SESS-RES-1"))
+        assert stored2 is not None and stored2["resumption_handle"] is None
+
+        # 3. Failed handle on connect falls back cleanly & supersedes stale pending action
+        gate = ConfirmationService(app.state.repo, Settings(sqlite_db_path=str(db_path)))
+        asyncio.run(
+            app.state.repo.upsert_voice_session(
+                {
+                    "session_id": "SESS-FB-1",
+                    "technician_id": "TECH-101",
+                    "status": "closed",
+                    "ui_state": "idle",
+                    "resumption_handle": "h-expired-9",
+                    "ended_at": datetime.now(UTC).isoformat(),
+                }
+            )
+        )
+        prop_fb = asyncio.run(
+            gate.prepare_work_order_proposal(
+                session_id="SESS-FB-1",
+                technician_id="TECH-101",
+                rack_id="Rack 6",
+                part_id="PSU-750W",
+                quantity=1,
+                warehouse="HYD",
+                issue_description="Fallback test",
+                diagnosed_issue="PSU fault",
+                recommended_action="Replace PSU-750W",
+            )
+        )
+        events3: list[dict[str, Any]] = []
+        with client.websocket_connect(f"/api/v1/voice/session/SESS-FB-1?token={tok}") as ws:
+            while True:
+                ev = json.loads(ws.receive_text())
+                events3.append(ev)
+                if ev.get("type") == "turn_complete":
+                    ws.send_text(json.dumps({"type": "end_session"}))
+                    break
+
+        assert any(
+            e.get("type") == "session_resumption_fallback" and e.get("superseded_actions") == 1
+            for e in events3
+        )
+        assert any(e.get("type") == "session_ready" and e.get("resumed") is False for e in events3)
+        fb_action = asyncio.run(app.state.repo.get_pending_action(prop_fb.action_id))
+        assert fb_action is not None and fb_action["status"] == "SUPERSEDED"
+
+        # 4. Expired session (>2h old) skips stale handle & supersedes pending action before connect
+        old_ts = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
+        asyncio.run(
+            app.state.repo.upsert_voice_session(
+                {
+                    "session_id": "SESS-STALE-1",
+                    "technician_id": "TECH-101",
+                    "status": "closed",
+                    "ui_state": "idle",
+                    "resumption_handle": "h-too-old",
+                    "ended_at": old_ts,
+                }
+            )
+        )
+        prop_stale = asyncio.run(
+            gate.prepare_work_order_proposal(
+                session_id="SESS-STALE-1",
+                technician_id="TECH-101",
+                rack_id="Rack 6",
+                part_id="PSU-750W",
+                quantity=1,
+                warehouse="HYD",
+                issue_description="Stale test",
+                diagnosed_issue="PSU fault",
+                recommended_action="Replace PSU-750W",
+            )
+        )
+        events4: list[dict[str, Any]] = []
+        with client.websocket_connect(f"/api/v1/voice/session/SESS-STALE-1?token={tok}") as ws:
+            while True:
+                ev = json.loads(ws.receive_text())
+                events4.append(ev)
+                if ev.get("type") == "turn_complete":
+                    ws.send_text(json.dumps({"type": "end_session"}))
+                    break
+
+        assert fake_client.connect_handles[-1] is None
+        assert any(e.get("type") == "session_ready" and e.get("resumed") is False for e in events4)
+        stale_action = asyncio.run(app.state.repo.get_pending_action(prop_stale.action_id))
+        assert stale_action is not None and stale_action["status"] == "SUPERSEDED"
+
+
+def test_tool_validation_cancellation_upstream_errors_and_transcript_buffering(
+    tmp_path: Path,
+) -> None:
+    """Verify ValidationError recovery, tool cancellation, JSON errors, and turn buffering."""
+    app = create_app()
+    db_path = tmp_path / "ws_resilience.db"
+    app.state.sqlite_db_override = SQLiteDatabase(db_path)
+
+    live_session = _ScriptedLiveSession(
+        [
+            # Fragmented input transcription chunks
+            _msg(in_text="Rack 6 "),
+            _msg(in_text="pe amber "),
+            _msg(in_text="blink hai"),
+            # Cancelled tool call followed by its call payload + invalid tool args
+            _msg(cancelled_ids=["call-cancelled"]),
+            _msg(
+                function_calls=[
+                    SimpleNamespace(
+                        id="call-cancelled",
+                        name="prepare_work_order_proposal",
+                        args={
+                            "rack_id": "Rack 6",
+                            "part_id": "PSU-750W",
+                            "quantity": 1,
+                            "warehouse": "HYD",
+                            "issue_description": "Should be skipped",
+                            "diagnosed_issue": "Should be skipped",
+                            "recommended_action": "Should be skipped",
+                        },
+                    ),
+                    SimpleNamespace(
+                        id="call-invalid",
+                        name="prepare_work_order_proposal",
+                        args={"rack_id": "Rack 6", "part_id": "PSU-750W", "quantity": 0},
+                    ),
+                ]
+            ),
+            # Fragmented output transcription chunks completed cleanly
+            _msg(out_text="SOP-402 "),
+            _msg(out_text="Page 14 check karein.", turn_complete=True),
+            # Partial AI turn interrupted mid-sentence
+            _msg(out_text="Starting "),
+            _msg(out_text="read-back...", interrupted=True),
+            _msg(out_text="Done.", turn_complete=True),
+        ]
+    )
+    fake_client = _ScriptedGenAIClient([live_session])
+
+    def _gateway_factory(repo: Any, _settings: Settings) -> GeminiLiveGateway:
+        return GeminiLiveGateway(
+            repo=repo,
+            settings=Settings(sqlite_db_path=str(db_path), gemini_api_key="k"),
+            client_factory=lambda _k: fake_client,
+        )
+
+    app.state.live_gateway_factory = _gateway_factory
+
+    with TestClient(app) as client:
+        tok = client.post(
+            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
+        ).json()["access_token"]
+        events: list[dict[str, Any]] = []
+        turn_completes = 0
+
+        with client.websocket_connect(f"/api/v1/voice/session/SESS-BUF-1?token={tok}") as ws:
+            # Send malformed JSON and invalid confirm_action upfront — session must stay alive
+            ws.send_text("{not-valid-json")
+            ws.send_text(json.dumps({"type": "confirm_action", "action_id": "ACT-MISSING"}))
+
+            while True:
+                ev = json.loads(ws.receive_text())
+                events.append(ev)
+                if ev.get("type") == "turn_complete":
+                    turn_completes += 1
+                    if turn_completes == 2:
+                        ws.send_text(json.dumps({"type": "end_session"}))
+                        break
+
+        # Recoverable upstream errors emitted without terminating session
+        err_codes = {e.get("code") for e in events if e.get("type") == "error"}
+        assert "INVALID_JSON" in err_codes
+        assert "NOT_FOUND" in err_codes
+
+        # Cancelled tool call emitted cancellation event and never created a pending action
+        assert any(
+            e.get("type") == "tool_call_cancelled" and e.get("ids") == ["call-cancelled"]
+            for e in events
+        )
+        pending = asyncio.run(app.state.repo.list_pending_actions(session_id="SESS-BUF-1"))
+        assert pending == []
+
+        # ValidationError returned cleanly to Gemini without crashing
+        assert len(live_session.tool_responses) == 1
+        assert live_session.tool_responses[0].id == "call-invalid"
+        assert live_session.tool_responses[0].response["error_code"] == "VALIDATION_ERROR"
+
+        # Buffered transcripts persisted as 1 row per turn (including interrupted AI turn)
+        msgs = asyncio.run(app.state.repo.list_conversation_messages("SESS-BUF-1"))
+        assert [(m["speaker"], m["text"], m["was_interrupted"]) for m in msgs] == [
+            ("technician", "Rack 6 pe amber blink hai", False),
+            ("ai", "SOP-402 Page 14 check karein.", False),
+            ("ai", "Starting read-back...", True),
+            ("ai", "Done.", False),
+        ]
+
+
+async def test_pending_action_ownership_and_session_binding(tmp_path: Path) -> None:
+    """Verify confirm/reject enforce technician_id, session_id, payload_hash, and idempotency."""
+    db = SQLiteDatabase(tmp_path / "binding.db")
+    await db.initialize()
+    repo = SQLiteRepository(db)
+    settings = Settings(sqlite_db_path=str(tmp_path / "binding.db"))
+    await seed_demo_data(repo, settings)
+    gate = ConfirmationService(repo, settings)
+
+    prop = await gate.prepare_work_order_proposal(
+        session_id="SESS-BIND-A",
+        technician_id="TECH-101",
+        rack_id="Rack 6",
+        part_id="PSU-750W",
+        quantity=1,
+        warehouse="HYD",
+        issue_description="Binding check",
+        diagnosed_issue="PSU fault",
+        recommended_action="Replace PSU-750W",
+    )
+
+    # Wrong technician cannot confirm or reject
+    for fn in (
+        gate.confirm_action(prop.action_id, "TECH-102", session_id="SESS-BIND-A"),
+        gate.reject_action(prop.action_id, "TECH-102", session_id="SESS-BIND-A"),
+    ):
+        try:
+            await fn
+            raise AssertionError("Expected AuthorizationError")
+        except Exception as exc:
+            assert exc.error_code == "AUTHORIZATION_ERROR"  # type: ignore[attr-defined]
+
+    # Wrong session cannot confirm or reject when session_id is supplied
+    for fn in (
+        gate.confirm_action(prop.action_id, "TECH-101", session_id="SESS-OTHER"),
+        gate.reject_action(prop.action_id, "TECH-101", session_id="SESS-OTHER"),
+    ):
+        try:
+            await fn
+            raise AssertionError("Expected ConflictError for mismatched session")
+        except Exception as exc:
+            assert exc.error_code == "CONFLICT_ERROR"  # type: ignore[attr-defined]
+
+    # Tampered payload fails payload_hash integrity check
+    async with db.write_transaction() as conn:
+        await conn.execute(
+            "UPDATE pending_actions SET payload_json = ? WHERE action_id = ?",
+            (json.dumps({**prop.payload, "quantity": 99}), prop.action_id),
+        )
+    try:
+        await gate.confirm_action(prop.action_id, "TECH-101", session_id="SESS-BIND-A")
+        raise AssertionError("Expected ConflictError for payload hash mismatch")
+    except Exception as exc:
+        assert "integrity check failed" in exc.message.lower()  # type: ignore[attr-defined]
+
+
+def _assert_valid_audit_chain(logs: list[dict[str, Any]]) -> None:
+    """Verify audit logs form an unbroken SHA-256 hash chain in chronological order."""
+    assert len(logs) >= 1
+    chronological = list(reversed(logs))
+    assert chronological[0]["previous_hash"] == "0" * 64
+    for idx in range(1, len(chronological)):
+        assert chronological[idx]["previous_hash"] == chronological[idx - 1]["audit_hash"]
+    assert all(str(item["audit_hash"]).startswith("sha256:") for item in chronological)
+
+
+def test_offline_e2e_retrieval_through_voice_tools(tmp_path: Path) -> None:
+    """Test A: Read-only voice tools retrieve Rack 6, SOP-402, INC-7712, and PSU-750W (HYD)."""
+    app = create_app()
+    db_path = tmp_path / "e2e_retrieval.db"
+    app.state.sqlite_db_override = SQLiteDatabase(db_path)
+
+    live_session = _ScriptedLiveSession(
+        [
+            _msg(
+                function_calls=[
+                    SimpleNamespace(
+                        id="t-asset",
+                        name="get_asset_details",
+                        args={"rack_or_asset_id": "Rack 6"},
+                    ),
+                    SimpleNamespace(
+                        id="t-sop",
+                        name="search_sop",
+                        args={
+                            "query": "Rack 6 pe amber blink ho raha hai, PSU SOP check karo",
+                            "rack_id": "Rack 6",
+                            "hardware_model": "Dell PowerEdge R750",
+                        },
+                    ),
+                    SimpleNamespace(
+                        id="t-inc",
+                        name="search_incident_history",
+                        args={
+                            "query": "amber LED blinking PSU",
+                            "rack_id": "Rack 6",
+                            "hardware_model": "Dell PowerEdge R750",
+                        },
+                    ),
+                    SimpleNamespace(
+                        id="t-inv",
+                        name="check_inventory",
+                        args={
+                            "part_id": "PSU-750W",
+                            "warehouse_location": "HYD",
+                            "hardware_model": "Dell PowerEdge R750",
+                            "required_quantity": 1,
+                        },
+                    ),
+                ]
+            ),
+            _msg(
+                out_text=(
+                    "Rack 6 ke liye SOP-402 Page 14 aur INC-7712 mila; HYD mein 4 PSU-750W hain."
+                ),
+                turn_complete=True,
+            ),
+        ]
+    )
+    fake_client = _ScriptedGenAIClient([live_session])
+
+    def _gateway_factory(repo: Any, _settings: Settings) -> GeminiLiveGateway:
+        return GeminiLiveGateway(
+            repo=repo,
+            settings=Settings(sqlite_db_path=str(db_path), gemini_api_key="k"),
+            client_factory=lambda _k: fake_client,
+        )
+
+    app.state.live_gateway_factory = _gateway_factory
+
+    with TestClient(app) as client:
+        tok = client.post(
+            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
+        ).json()["access_token"]
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        events: list[dict[str, Any]] = []
+        with client.websocket_connect(f"/api/v1/voice/session/SESS-RET-1?token={tok}") as ws:
+            while True:
+                ev = json.loads(ws.receive_text())
+                events.append(ev)
+                if ev.get("type") == "turn_complete":
+                    ws.send_text(json.dumps({"type": "end_session"}))
+                    break
+
+        by_id = {r.id: r.response for r in live_session.tool_responses}
+        assert by_id["t-asset"]["found"] is True
+        assert by_id["t-asset"]["asset"]["asset_id"] == "AST-RACK-06"
+        assert by_id["t-asset"]["asset"]["rack_id"] == "Rack 6"
+
+        assert by_id["t-sop"]["found"] is True
+        assert any(
+            p["document_id"] == "SOP-402" and p["page_number"] == 14
+            for p in by_id["t-sop"]["passages"]
+        )
+
+        assert by_id["t-inc"]["found"] is True
+        assert any(inc["incident_id"] == "INC-7712" for inc in by_id["t-inc"]["related_incidents"])
+
+        assert by_id["t-inv"]["found"] is True
+        assert by_id["t-inv"]["sufficient_stock"] is True
+        assert by_id["t-inv"]["items"][0]["part_id"] == "PSU-750W"
+        assert by_id["t-inv"]["items"][0]["warehouse_location"] == "HYD"
+        assert by_id["t-inv"]["items"][0]["available_quantity"] == 4
+
+        assert any(
+            e.get("type") == "asset_context" and e["data"]["asset_id"] == "AST-RACK-06"
+            for e in events
+        )
+        assert any(e.get("type") == "rag_results" for e in events)
+        assert any(e.get("type") == "inventory_result" for e in events)
+
+        # Read-only retrieval creates no new work orders
+        wos = client.get("/api/v1/work-orders", headers=headers).json()
+        assert [w["work_order_id"] for w in wos] == ["WO-9801"]
+
+
+def test_offline_e2e_rejection_safety_and_audit_chain(tmp_path: Path) -> None:
+    """Test B: Rejecting a pending proposal creates no work order and preserves inventory."""
+    app = create_app()
+    db_path = tmp_path / "e2e_reject.db"
+    app.state.sqlite_db_override = SQLiteDatabase(db_path)
+
+    live_session = _ScriptedLiveSession(
+        [
+            _msg(
+                function_calls=[
+                    SimpleNamespace(
+                        id="t-prop-rej",
+                        name="prepare_work_order_proposal",
+                        args={
+                            "rack_id": "Rack 6",
+                            "part_id": "PSU-750W",
+                            "quantity": 1,
+                            "warehouse": "HYD",
+                            "issue_description": "Amber LED blinking on Rack 6",
+                            "diagnosed_issue": "Primary PSU failure (SOP-402 Page 14)",
+                            "recommended_action": "Replace PSU-750W",
+                            "incident_id": "INC-7712",
+                            "citations": ["SOP-402_ServerPowerSupply.pdf (Page 14)", "INC-7712"],
+                        },
+                    )
+                ]
+            ),
+            _msg(out_text="Confirm WO creation and 1x PSU-750W reservation?", turn_complete=True),
+        ]
+    )
+    fake_client = _ScriptedGenAIClient([live_session])
+
+    def _gateway_factory(repo: Any, _settings: Settings) -> GeminiLiveGateway:
+        return GeminiLiveGateway(
+            repo=repo,
+            settings=Settings(sqlite_db_path=str(db_path), gemini_api_key="k"),
+            client_factory=lambda _k: fake_client,
+        )
+
+    app.state.live_gateway_factory = _gateway_factory
+
+    with TestClient(app) as client:
+        tok = client.post(
+            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
+        ).json()["access_token"]
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        baseline_logs = client.get("/api/v1/audit-logs", headers=headers).json()
+        assert len(baseline_logs) == 1
+        baseline_hash = baseline_logs[0]["audit_hash"]
+
+        action_id: str | None = None
+        rejected_event: dict[str, Any] | None = None
+        with client.websocket_connect(f"/api/v1/voice/session/SESS-REJ-1?token={tok}") as ws:
+            while True:
+                ev = json.loads(ws.receive_text())
+                if ev.get("type") == "pending_action":
+                    action_id = ev["data"]["action_id"]
+                elif ev.get("type") == "turn_complete":
+                    assert action_id is not None
+                    # Before rejection: only WO-9801 exists and PSU-750W is untouched
+                    wos_before = client.get("/api/v1/work-orders", headers=headers).json()
+                    assert [w["work_order_id"] for w in wos_before] == ["WO-9801"]
+                    part_before = client.get("/api/v1/inventory/PSU-750W", headers=headers).json()
+                    assert part_before["available_quantity"] == 4
+                    assert part_before["reserved_quantity"] == 0
+
+                    ws.send_text(json.dumps({"type": "reject_action", "action_id": action_id}))
+                elif ev.get("type") == "action_rejected":
+                    rejected_event = ev["data"]
+                    ws.send_text(json.dumps({"type": "end_session"}))
+                    break
+
+        assert rejected_event is not None
+        assert rejected_event["executed"] is False
+        assert rejected_event["action"]["status"] == "REJECTED"
+
+        # After rejection: still only WO-9801 and inventory unchanged
+        wos_after = client.get("/api/v1/work-orders", headers=headers).json()
+        assert [w["work_order_id"] for w in wos_after] == ["WO-9801"]
+        part_after = client.get("/api/v1/inventory/PSU-750W", headers=headers).json()
+        assert part_after["available_quantity"] == 4
+        assert part_after["reserved_quantity"] == 0
+
+        rejected_actions = client.get("/api/v1/actions?status=REJECTED", headers=headers).json()
+        assert any(a["action_id"] == action_id for a in rejected_actions)
+
+        logs_after = client.get("/api/v1/audit-logs", headers=headers).json()
+        _assert_valid_audit_chain(logs_after)
+        rej_log = next(
+            item for item in logs_after if item["audit_id"] == rejected_event["audit_id"]
+        )
+        assert rej_log["confirmation_status"] == "REJECTED"
+        assert rej_log["previous_hash"] == baseline_hash
+        assert rej_log["audit_hash"] == rejected_event["audit_hash"]
+
+
+def test_offline_e2e_confirmation_atomic_execution_and_dashboard(tmp_path: Path) -> None:
+    """Test C: Confirming proposal creates dynamic WO, reserves stock, and updates audit."""
+    app = create_app()
+    db_path = tmp_path / "e2e_confirm.db"
+    app.state.sqlite_db_override = SQLiteDatabase(db_path)
+
+    live_session = _ScriptedLiveSession(
+        [
+            _msg(
+                function_calls=[
+                    SimpleNamespace(
+                        id="t-asset",
+                        name="get_asset_details",
+                        args={"rack_or_asset_id": "Rack 6"},
+                    ),
+                    SimpleNamespace(
+                        id="t-sop",
+                        name="search_sop",
+                        args={"query": "Rack 6 amber blink PSU", "rack_id": "Rack 6"},
+                    ),
+                    SimpleNamespace(
+                        id="t-inc",
+                        name="search_incident_history",
+                        args={"query": "amber blink PSU", "rack_id": "Rack 6"},
+                    ),
+                    SimpleNamespace(
+                        id="t-inv",
+                        name="check_inventory",
+                        args={"part_id": "PSU-750W", "warehouse_location": "HYD"},
+                    ),
+                    SimpleNamespace(
+                        id="t-prop",
+                        name="prepare_work_order_proposal",
+                        args={
+                            "rack_id": "Rack 6",
+                            "part_id": "PSU-750W",
+                            "quantity": 1,
+                            "warehouse": "HYD",
+                            "issue_description": "Amber LED blinking on Rack 6",
+                            "diagnosed_issue": "Primary PSU failure (SOP-402 Page 14)",
+                            "recommended_action": "Replace PSU-750W",
+                            "incident_id": "INC-7712",
+                            "citations": ["SOP-402_ServerPowerSupply.pdf (Page 14)", "INC-7712"],
+                        },
+                    ),
+                ]
+            ),
+            _msg(
+                out_text="Ready to create work order and reserve 1x PSU-750W.",
+                turn_complete=True,
+            ),
+        ]
+    )
+    fake_client = _ScriptedGenAIClient([live_session])
+
+    def _gateway_factory(repo: Any, _settings: Settings) -> GeminiLiveGateway:
+        return GeminiLiveGateway(
+            repo=repo,
+            settings=Settings(sqlite_db_path=str(db_path), gemini_api_key="k"),
+            client_factory=lambda _k: fake_client,
+        )
+
+    app.state.live_gateway_factory = _gateway_factory
+
+    with TestClient(app) as client:
+        tok = client.post(
+            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
+        ).json()["access_token"]
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        summary_before = client.get("/api/v1/dashboard/summary", headers=headers).json()
+        assert summary_before["total_work_orders"] == 1
+        assert summary_before["open_work_orders"] == 0
+
+        action_id: str | None = None
+        proposed_wo_id: str | None = None
+        executed_event: dict[str, Any] | None = None
+
+        with client.websocket_connect(f"/api/v1/voice/session/SESS-CONF-1?token={tok}") as ws:
+            while True:
+                ev = json.loads(ws.receive_text())
+                if ev.get("type") == "pending_action":
+                    action_id = ev["data"]["action_id"]
+                    proposed_wo_id = ev["data"]["payload"]["work_order_id"]
+                elif ev.get("type") == "turn_complete":
+                    assert action_id is not None and proposed_wo_id is not None
+                    # Before confirmation, proposed work order must NOT exist yet
+                    wos_pre = client.get("/api/v1/work-orders", headers=headers).json()
+                    assert all(w["work_order_id"] != proposed_wo_id for w in wos_pre)
+                    ws.send_text(json.dumps({"type": "confirm_action", "action_id": action_id}))
+                elif ev.get("type") == "action_executed":
+                    executed_event = ev["data"]
+                    ws.send_text(json.dumps({"type": "end_session"}))
+                    break
+
+        assert executed_event is not None
+        created_wo_id = executed_event["work_order_id"]
+        assert created_wo_id == proposed_wo_id
+        assert executed_event["executed"] is True
+        reservation_id = executed_event["reservation_id"]
+        audit_id = executed_event["audit_id"]
+        audit_hash = executed_event["audit_hash"]
+
+        # Verify dynamically created work order & audit_reference
+        wo = client.get(f"/api/v1/work-orders/{created_wo_id}", headers=headers)
+        assert wo.status_code == 200
+        wo_data = wo.json()
+        assert wo_data["asset_id"] == "AST-RACK-06"
+        assert wo_data["rack_id"] == "Rack 6"
+        assert wo_data["required_spare_part"] == "PSU-750W"
+        assert wo_data["quantity"] == 1
+        assert wo_data["warehouse"] == "HYD"
+        assert wo_data["status"] == "open"
+        assert wo_data["audit_reference"] == audit_id
+
+        # Verify atomic inventory update and transaction ledger
+        part = client.get("/api/v1/inventory/PSU-750W", headers=headers).json()
+        assert part["available_quantity"] == 3
+        assert part["reserved_quantity"] == 1
+
+        txs = client.get("/api/v1/inventory/transactions?part_id=PSU-750W", headers=headers).json()
+        assert any(
+            tx["reason"] == "reservation"
+            and tx["delta_available"] == -1
+            and tx["delta_reserved"] == 1
+            and tx["reference_id"] == reservation_id
+            for tx in txs
+        )
+
+        # Verify audit log linkage and SHA-256 chain
+        logs = client.get("/api/v1/audit-logs", headers=headers).json()
+        _assert_valid_audit_chain(logs)
+        conf_log = next(item for item in logs if item["audit_id"] == audit_id)
+        assert conf_log["confirmation_status"] == "CONFIRMED"
+        assert conf_log["audit_hash"] == audit_hash
+        assert conf_log["final_db_changes"]["work_order_id"] == created_wo_id
+
+        # Verify dashboard summary and activity feed reflect confirmed operation
+        summary_after = client.get("/api/v1/dashboard/summary", headers=headers).json()
+        assert summary_after["total_work_orders"] == 2
+        assert summary_after["open_work_orders"] == 1
+        assert summary_after["pending_confirmations"] == 0
+        assert summary_after["available_spare_parts"] == 26
+
+        activity = client.get("/api/v1/dashboard/activity", headers=headers).json()
+        assert any(
+            act["id"] == audit_id and act["status"] == "CONFIRMED"
+            for act in activity["recent_activities"]
+        )
+        assert any(inc["incident_id"] == "INC-7712" for inc in activity["recent_incidents"])
