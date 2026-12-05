@@ -3,6 +3,7 @@
 import asyncio
 from pathlib import Path
 
+from google.api_core.exceptions import NotFound
 from google.cloud import storage
 
 
@@ -29,3 +30,17 @@ class GCSStorageAdapter:
     async def upload_file(self, local_path: Path, object_name: str) -> str:
         """Upload a local PDF file to GCS."""
         return await self.upload_bytes(object_name, local_path.read_bytes(), "application/pdf")
+
+    async def delete_bytes(self, object_name: str) -> bool:
+        """Delete a PDF object from GCS; return False if it was already absent."""
+
+        def _delete() -> bool:
+            bucket = self.client.bucket(self.bucket_name)
+            blob = bucket.blob(object_name)
+            try:
+                blob.delete()
+                return True
+            except NotFound:
+                return False
+
+        return await asyncio.to_thread(_delete)

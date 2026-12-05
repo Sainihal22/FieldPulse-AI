@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Radio, ShieldCheck, UserCheck } from "lucide-react";
-import { useState } from "react";
+import { ChevronDown, ChevronUp, KeyRound, Radio, ShieldCheck, UserCheck, Users } from "lucide-react";
+import { useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { useNavigate } from "react-router-dom";
 import { z } from "zod";
@@ -15,11 +15,48 @@ const loginSchema = z.object({
 
 type LoginFormValues = z.infer<typeof loginSchema>;
 
+const DEMO_TECH_ID = "TECH-101";
+
+const OTHER_ROLE_PROFILES: ReadonlyArray<{
+  technicianId: string;
+  displayName: string;
+  roleLabel: string;
+  iconColor: string;
+}> = [
+  {
+    technicianId: "INV-201",
+    displayName: "Priya Sharma",
+    roleLabel: "Inventory Manager",
+    iconColor: "text-emerald-600",
+  },
+  {
+    technicianId: "OPS-301",
+    displayName: "Karan Mehta",
+    roleLabel: "Operations Manager",
+    iconColor: "text-amber-600",
+  },
+  {
+    technicianId: "TECH-102",
+    displayName: "Neha Kapoor",
+    roleLabel: "Lead Engineer",
+    iconColor: "text-indigo-600",
+  },
+  {
+    technicianId: "TECH-103",
+    displayName: "Arjun Malhotra",
+    roleLabel: "Admin",
+    iconColor: "text-rose-600",
+  },
+];
+
 export function LoginPage() {
   const navigate = useNavigate();
   const setSession = useAuthStore((s) => s.setSession);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [demoLoading, setDemoLoading] = useState<string | null>(null);
+  const [activeLogin, setActiveLogin] = useState<string | null>(null);
+  const [showOtherRoles, setShowOtherRoles] = useState(false);
+  const [showCredentials, setShowCredentials] = useState(false);
+  const loginInFlightRef = useRef(false);
 
   const {
     register,
@@ -33,20 +70,30 @@ export function LoginPage() {
     },
   });
 
+  const isBusy = activeLogin !== null || isSubmitting;
+
   const onSubmit = async (values: LoginFormValues) => {
+    if (loginInFlightRef.current) return;
+    loginInFlightRef.current = true;
     setErrorMsg(null);
+    setActiveLogin("credentials");
     try {
       const res = await fieldpulseApi.login(values.identifier, values.password);
       setSession(res.access_token, res.technician, res.expires_at);
       navigate("/");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Authentication failed");
+    } finally {
+      loginInFlightRef.current = false;
+      setActiveLogin(null);
     }
   };
 
   const handleDemoLogin = async (techId: string) => {
+    if (loginInFlightRef.current) return;
+    loginInFlightRef.current = true;
     setErrorMsg(null);
-    setDemoLoading(techId);
+    setActiveLogin(techId);
     try {
       const res = await fieldpulseApi.demoLogin(techId);
       setSession(res.access_token, res.technician, res.expires_at);
@@ -54,14 +101,15 @@ export function LoginPage() {
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Demo login failed");
     } finally {
-      setDemoLoading(null);
+      loginInFlightRef.current = false;
+      setActiveLogin(null);
     }
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#060d1f] via-[#0b1630] to-[#132247] flex items-center justify-center p-6">
+    <div className="min-h-screen bg-gradient-to-br from-[#060d1f] via-[#0b1630] to-[#132247] flex items-center justify-center p-4 sm:p-6">
       <div className="max-w-4xl w-full grid md:grid-cols-2 gap-6 items-stretch">
-        <div className="rounded-2xl border border-blue-500/20 bg-slate-900/60 p-8 text-slate-100 flex flex-col justify-between backdrop-blur">
+        <div className="rounded-2xl border border-blue-500/20 bg-slate-900/60 p-6 sm:p-8 text-slate-100 flex flex-col justify-between backdrop-blur">
           <div>
             <div className="inline-flex items-center gap-2 rounded-full bg-blue-500/15 border border-blue-400/30 px-3 py-1 text-xs font-semibold text-blue-300 mb-6">
               <Radio className="h-3.5 w-3.5" />
@@ -104,143 +152,152 @@ export function LoginPage() {
           </p>
         </div>
 
-        <Card className="p-8 flex flex-col justify-between">
+        <Card className="p-6 sm:p-8 flex flex-col justify-between">
           <div>
-            <h2 className="text-xl font-bold text-slate-900">
-              Technician Sign In
+            <h2 className="text-2xl font-bold text-slate-900">
+              Welcome to FieldPulse AI
             </h2>
-            <p className="text-xs text-slate-500 mt-1">
-              Sign in with your account credentials or choose a role profile below.
+            <p className="text-xs font-medium text-slate-500 mt-1">
+              Enterprise Voice &amp; Decision Support Console
             </p>
 
             {errorMsg && (
-              <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              <div
+                role="alert"
+                className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+              >
                 {errorMsg}
               </div>
             )}
 
-            <form onSubmit={handleSubmit(onSubmit)} className="mt-5 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Technician ID or Email
-                </label>
-                <input
-                  {...register("identifier")}
-                  placeholder="TECH-101 or demo.tech@fieldpulse.ai"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
-                />
-                {errors.identifier && (
-                  <p className="text-xs text-rose-600 mt-1">
-                    {errors.identifier.message}
-                  </p>
+            <div className="mt-6 rounded-xl border border-blue-100 bg-blue-50/60 p-4">
+              <Button
+                type="button"
+                variant="primary"
+                size="lg"
+                className="w-full"
+                disabled={isBusy}
+                onClick={() => handleDemoLogin(DEMO_TECH_ID)}
+              >
+                <UserCheck className="h-4 w-4" />
+                {activeLogin === DEMO_TECH_ID ? "Entering Demo..." : "Enter Demo"}
+              </Button>
+              <p className="text-xs text-slate-600 mt-2.5 text-center">
+                Explore FieldPulse AI instantly — no password required.
+              </p>
+              <p className="text-[11px] text-slate-500 mt-1 text-center">
+                Default profile: Demo Technician · HYD Hub
+              </p>
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-slate-200">
+              <button
+                type="button"
+                aria-expanded={showOtherRoles}
+                onClick={() => setShowOtherRoles((prev) => !prev)}
+                className="w-full flex items-center justify-between text-xs font-semibold text-slate-700 hover:text-slate-900 py-1 cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <Users className="h-4 w-4 text-slate-500" />
+                  Explore Other Roles
+                </span>
+                {showOtherRoles ? (
+                  <ChevronUp className="h-4 w-4 text-slate-400" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-slate-400" />
                 )}
-              </div>
+              </button>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Password
-                </label>
-                <input
-                  type="password"
-                  {...register("password")}
-                  placeholder="Enter password"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
-                />
-                {errors.password && (
-                  <p className="text-xs text-rose-600 mt-1">
-                    {errors.password.message}
-                  </p>
+              {showOtherRoles && (
+                <div className="mt-3 grid grid-cols-1 gap-2">
+                  {OTHER_ROLE_PROFILES.map((profile) => (
+                    <Button
+                      key={profile.technicianId}
+                      type="button"
+                      variant="secondary"
+                      className="justify-between"
+                      disabled={isBusy}
+                      onClick={() => handleDemoLogin(profile.technicianId)}
+                    >
+                      <span className="flex items-center gap-2 text-left">
+                        <UserCheck className={`h-4 w-4 shrink-0 ${profile.iconColor}`} />
+                        <span>
+                          {profile.displayName} — {profile.roleLabel}
+                        </span>
+                      </span>
+                      {activeLogin === profile.technicianId && (
+                        <span className="text-[11px] text-slate-500">Logging in...</span>
+                      )}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 pt-4 border-t border-slate-200">
+              <button
+                type="button"
+                aria-expanded={showCredentials}
+                onClick={() => setShowCredentials((prev) => !prev)}
+                className="w-full flex items-center justify-between text-xs font-semibold text-slate-700 hover:text-slate-900 py-1 cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-slate-500" />
+                  Sign in with your credentials
+                </span>
+                {showCredentials ? (
+                  <ChevronUp className="h-4 w-4 text-slate-400" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-slate-400" />
                 )}
-              </div>
+              </button>
 
-              <Button type="submit" className="w-full" disabled={isSubmitting}>
-                {isSubmitting ? "Signing in..." : "Sign In"}
-              </Button>
-            </form>
-          </div>
+              {showCredentials && (
+                <form onSubmit={handleSubmit(onSubmit)} className="mt-3 space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Technician ID or Email
+                    </label>
+                    <input
+                      {...register("identifier")}
+                      placeholder="TECH-101 or demo.tech@fieldpulse.ai"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+                    />
+                    {errors.identifier && (
+                      <p className="text-xs text-rose-600 mt-1">
+                        {errors.identifier.message}
+                      </p>
+                    )}
+                  </div>
 
-          <div className="mt-6 pt-5 border-t border-slate-200">
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2.5">
-              Quick Role Access
-            </p>
-            <div className="grid grid-cols-1 gap-2">
-              <Button
-                type="button"
-                variant="secondary"
-                className="justify-between"
-                disabled={demoLoading !== null}
-                onClick={() => handleDemoLogin("TECH-101")}
-              >
-                <span className="flex items-center gap-2">
-                  <UserCheck className="h-4 w-4 text-blue-600" />
-                  Demo Technician (TECH-101 · HYD)
-                </span>
-                <span className="text-[11px] text-slate-500">
-                  {demoLoading === "TECH-101" ? "Logging in..." : "Read & Request"}
-                </span>
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                className="justify-between"
-                disabled={demoLoading !== null}
-                onClick={() => handleDemoLogin("INV-201")}
-              >
-                <span className="flex items-center gap-2">
-                  <UserCheck className="h-4 w-4 text-emerald-600" />
-                  Inventory Manager (Meera Nair · INV-201)
-                </span>
-                <span className="text-[11px] text-slate-500">
-                  {demoLoading === "INV-201" ? "Logging in..." : "Add & Edit Stock"}
-                </span>
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                className="justify-between"
-                disabled={demoLoading !== null}
-                onClick={() => handleDemoLogin("OPS-301")}
-              >
-                <span className="flex items-center gap-2">
-                  <UserCheck className="h-4 w-4 text-amber-600" />
-                  Operations Manager (Vikram Sethi · OPS-301)
-                </span>
-                <span className="text-[11px] text-slate-500">
-                  {demoLoading === "OPS-301" ? "Logging in..." : "Manage & Approve"}
-                </span>
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                className="justify-between"
-                disabled={demoLoading !== null}
-                onClick={() => handleDemoLogin("TECH-103")}
-              >
-                <span className="flex items-center gap-2">
-                  <UserCheck className="h-4 w-4 text-rose-600" />
-                  Admin (Arjun Verma · TECH-103)
-                </span>
-                <span className="text-[11px] text-slate-500">
-                  {demoLoading === "TECH-103" ? "Logging in..." : "Full Admin"}
-                </span>
-              </Button>
-              <Button
-                type="button"
-                variant="secondary"
-                className="justify-between"
-                disabled={demoLoading !== null}
-                onClick={() => handleDemoLogin("TECH-102")}
-              >
-                <span className="flex items-center gap-2">
-                  <UserCheck className="h-4 w-4 text-indigo-600" />
-                  Lead Engineer (Ananya Rao · TECH-102)
-                </span>
-                <span className="text-[11px] text-slate-500">
-                  {demoLoading === "TECH-102" ? "Logging in..." : "Lead Role"}
-                </span>
-              </Button>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Password
+                    </label>
+                    <input
+                      type="password"
+                      {...register("password")}
+                      placeholder="Enter password"
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
+                    />
+                    {errors.password && (
+                      <p className="text-xs text-rose-600 mt-1">
+                        {errors.password.message}
+                      </p>
+                    )}
+                  </div>
+
+                  <Button type="submit" className="w-full" disabled={isBusy}>
+                    {activeLogin === "credentials" ? "Signing in..." : "Sign In"}
+                  </Button>
+                </form>
+              )}
             </div>
           </div>
+
+          <p className="text-[11px] text-slate-500 mt-6 pt-4 border-t border-slate-100 text-center">
+            Need an account? Contact your FieldPulse administrator.
+          </p>
         </Card>
       </div>
     </div>

@@ -128,6 +128,16 @@ export interface KnowledgeDocument {
   created_at: string;
 }
 
+export interface KnowledgeDocumentDeleteResponse {
+  status: string;
+  document_id: string;
+  title: string;
+  category: KnowledgeDocumentCategory;
+  storage_cleaned: boolean;
+  audit_id: string;
+  message: string;
+}
+
 export interface KnowledgeChunk {
   chunk_id: string;
   document_id: string;

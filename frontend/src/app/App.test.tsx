@@ -48,20 +48,127 @@ describe("FieldPulse AI Frontend Application", () => {
     vi.unstubAllGlobals();
   });
 
-  it("redirects unauthenticated users to LoginPage and handles API errors gracefully", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: false,
-        status: 401,
-        statusText: "Unauthorized",
-        json: async () => ({ message: "Invalid technician ID/email or password" }),
-      }),
-    );
+  it("shows simplified welcome sign-in initially, keeps secondary sections collapsed, and handles credential validation and login", async () => {
+    let loginAttempt = 0;
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes("/auth/login")) {
+        loginAttempt += 1;
+        if (loginAttempt === 1) {
+          return Promise.resolve({
+            ok: false,
+            status: 401,
+            statusText: "Unauthorized",
+            json: async () => ({ message: "Invalid technician ID/email or password" }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            access_token: "cred-jwt",
+            token_type: "bearer",
+            expires_at: new Date(Date.now() + 3600_000).toISOString(),
+            technician: {
+              technician_id: "TECH-101",
+              name: "Demo Technician",
+              email: "demo.tech@fieldpulse.ai",
+              role: "technician",
+              assigned_hub: "HYD",
+              preferred_languages: ["Hinglish", "English"],
+              is_active: true,
+              created_at: new Date().toISOString(),
+            },
+          }),
+        });
+      }
+      if (url.includes("/dashboard/summary")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            total_work_orders: 1,
+            open_work_orders: 0,
+            completed_work_orders: 1,
+            pending_confirmations: 0,
+            available_spare_parts: 27,
+            low_stock_components: 2,
+            active_voice_sessions: 0,
+            avg_ai_response_latency_ms: 410,
+            voice_session_status: "Standby",
+            work_orders_by_status: [],
+            inventory_by_part: [],
+          }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          recent_activities: [],
+          recent_incidents: [],
+          latency_series: [],
+        }),
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
 
     render(<App />);
-    expect(screen.getByText(/Technician Sign In/i)).toBeInTheDocument();
+    expect(screen.getByText(/Welcome to FieldPulse AI/i)).toBeInTheDocument();
+    expect(screen.getByText(/Enterprise Voice & Decision Support Console/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Enter Demo/i })).toBeInTheDocument();
+    expect(
+      screen.getByText(/Explore FieldPulse AI instantly — no password required\./i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Need an account\? Contact your FieldPulse administrator\./i),
+    ).toBeInTheDocument();
 
+    // Secondary sections start collapsed
+    const otherRolesToggle = screen.getByRole("button", { name: /Explore Other Roles/i });
+    const credentialsToggle = screen.getByRole("button", {
+      name: /Sign in with your credentials/i,
+    });
+    expect(otherRolesToggle).toHaveAttribute("aria-expanded", "false");
+    expect(credentialsToggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: /Inventory Manager/i })).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/Enter password/i)).not.toBeInTheDocument();
+
+    // Expanding Explore Other Roles reveals fictional display names + clean role labels
+    fireEvent.click(otherRolesToggle);
+    expect(otherRolesToggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByRole("button", { name: /Priya Sharma — Inventory Manager/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Karan Mehta — Operations Manager/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Neha Kapoor — Lead Engineer/i }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Arjun Malhotra — Admin/i }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Add & Edit Stock/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Manage & Approve/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Lead Role/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Full Admin/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Meera Nair|Vikram Sethi|Ananya Rao|Arjun Verma/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/TECH-102/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/TECH-103/)).not.toBeInTheDocument();
+
+    // Expanding credential login reveals the existing form and validation
+    fireEvent.click(credentialsToggle);
+    expect(credentialsToggle).toHaveAttribute("aria-expanded", "true");
+
+    fireEvent.change(screen.getByPlaceholderText(/Enter password/i), {
+      target: { value: "12" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
+    expect(
+      await screen.findByText(/Password must be at least 4 characters/i),
+    ).toBeInTheDocument();
+
+    // Valid format triggers /auth/login and displays backend error message
     fireEvent.change(screen.getByPlaceholderText(/Enter password/i), {
       target: { value: "wrongpass" },
     });
@@ -70,71 +177,161 @@ describe("FieldPulse AI Frontend Application", () => {
     expect(
       await screen.findByText(/Invalid technician ID\/email or password/i),
     ).toBeInTheDocument();
+
+    // Retry with valid credentials succeeds and navigates to Dashboard
+    fireEvent.change(screen.getByPlaceholderText(/Enter password/i), {
+      target: { value: "FieldPulse@2026" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Sign In$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Operations Dashboard/i)).toBeInTheDocument();
+    });
+    const loginCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes("/auth/login"),
+    );
+    expect(loginCalls).toHaveLength(2);
+    expect(JSON.parse(String(loginCalls[1][1].body))).toEqual({
+      identifier: "TECH-101",
+      password: "FieldPulse@2026",
+    });
   });
 
-  it("supports Demo Login and renders Dashboard metrics", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockImplementation((url: string) => {
-        if (url.includes("/auth/demo-login")) {
-          return Promise.resolve({
-            ok: true,
-            status: 200,
-            json: async () => ({
-              access_token: "test-jwt",
-              token_type: "bearer",
-              expires_at: new Date(Date.now() + 3600_000).toISOString(),
-              technician: {
-                technician_id: "TECH-101",
-                name: "Demo Technician",
-                email: "demo.tech@fieldpulse.ai",
-                role: "technician",
-                assigned_hub: "HYD",
-                preferred_languages: ["Hinglish", "English"],
-                is_active: true,
-                created_at: new Date().toISOString(),
-              },
-            }),
-          });
-        }
-        if (url.includes("/dashboard/summary")) {
-          return Promise.resolve({
-            ok: true,
-            status: 200,
-            json: async () => ({
-              total_work_orders: 1,
-              open_work_orders: 0,
-              completed_work_orders: 1,
-              pending_confirmations: 0,
-              available_spare_parts: 27,
-              low_stock_components: 2,
-              active_voice_sessions: 0,
-              avg_ai_response_latency_ms: 410,
-              voice_session_status: "Standby",
-              work_orders_by_status: [],
-              inventory_by_part: [],
-            }),
-          });
-        }
+  it("supports Enter Demo with TECH-101, prevents duplicate requests, shares loading state, and shows demo errors", async () => {
+    let resolveDemoLogin!: (value: unknown) => void;
+    const demoFetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes("/auth/demo-login")) {
+        return new Promise((resolve) => {
+          resolveDemoLogin = resolve;
+        });
+      }
+      if (url.includes("/dashboard/summary")) {
         return Promise.resolve({
           ok: true,
           status: 200,
           json: async () => ({
-            recent_activities: [],
-            recent_incidents: [],
-            latency_series: [],
+            total_work_orders: 1,
+            open_work_orders: 0,
+            completed_work_orders: 1,
+            pending_confirmations: 0,
+            available_spare_parts: 27,
+            low_stock_components: 2,
+            active_voice_sessions: 0,
+            avg_ai_response_latency_ms: 410,
+            voice_session_status: "Standby",
+            work_orders_by_status: [],
+            inventory_by_part: [],
           }),
         });
-      }),
-    );
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          recent_activities: [],
+          recent_incidents: [],
+          latency_series: [],
+        }),
+      });
+    });
+    vi.stubGlobal("fetch", demoFetchMock);
 
     render(<App />);
-    fireEvent.click(screen.getByText(/Demo Technician \(TECH-101/i));
+    fireEvent.click(screen.getByRole("button", { name: /Explore Other Roles/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Sign in with your credentials/i }));
+
+    const enterDemoBtn = screen.getByRole("button", { name: /Enter Demo/i });
+    fireEvent.click(enterDemoBtn);
+    fireEvent.click(enterDemoBtn);
+
+    // Duplicate click is ignored and all login actions are disabled under shared loading state
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Entering Demo\.\.\./i })).toBeDisabled();
+    });
+    expect(screen.getByRole("button", { name: /Inventory Manager/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^Sign In$/i })).toBeDisabled();
+
+    const demoCalls = demoFetchMock.mock.calls.filter(([url]) =>
+      String(url).includes("/auth/demo-login"),
+    );
+    expect(demoCalls).toHaveLength(1);
+    expect(JSON.parse(String(demoCalls[0][1].body))).toEqual({
+      technician_id: "TECH-101",
+    });
+
+    // Resolve with error first to verify demo login error display
+    await act(async () => {
+      resolveDemoLogin({
+        ok: false,
+        status: 503,
+        statusText: "Service Unavailable",
+        json: async () => ({ message: "Demo service temporarily unavailable" }),
+      });
+    });
+    expect(
+      await screen.findByText(/Demo service temporarily unavailable/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Enter Demo/i })).not.toBeDisabled();
+
+    // Retry Enter Demo and succeed -> navigates to Operations Dashboard
+    fireEvent.click(screen.getByRole("button", { name: /Enter Demo/i }));
+    await act(async () => {
+      resolveDemoLogin({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          access_token: "test-jwt",
+          token_type: "bearer",
+          expires_at: new Date(Date.now() + 3600_000).toISOString(),
+          technician: {
+            technician_id: "TECH-101",
+            name: "Demo Technician",
+            email: "demo.tech@fieldpulse.ai",
+            role: "technician",
+            assigned_hub: "HYD",
+            preferred_languages: ["Hinglish", "English"],
+            is_active: true,
+            created_at: new Date().toISOString(),
+          },
+        }),
+      });
+    });
 
     await waitFor(() => {
       expect(screen.getByText(/Operations Dashboard/i)).toBeInTheDocument();
     });
     expect(screen.getByText(/Demo Technician/i)).toBeInTheDocument();
+  });
+
+  it("maps Explore Other Roles display names to existing backend account IDs", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      statusText: "Error",
+      json: async () => ({ message: "Demo login test probe" }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: /Explore Other Roles/i }));
+
+    const expectedMappings: Array<[RegExp, string]> = [
+      [/Priya Sharma — Inventory Manager/i, "INV-201"],
+      [/Karan Mehta — Operations Manager/i, "OPS-301"],
+      [/Neha Kapoor — Lead Engineer/i, "TECH-102"],
+      [/Arjun Malhotra — Admin/i, "TECH-103"],
+    ];
+
+    for (const [labelRegex, expectedId] of expectedMappings) {
+      fireEvent.click(screen.getByRole("button", { name: labelRegex }));
+      await waitFor(() => {
+        const calls = fetchMock.mock.calls.filter(([url]) =>
+          String(url).includes("/auth/demo-login"),
+        );
+        const lastBody = JSON.parse(String(calls[calls.length - 1][1].body));
+        expect(lastBody).toEqual({ technician_id: expectedId });
+      });
+    }
   });
 
   it("renders Live Voice Console split-screen panels and states", async () => {
@@ -749,15 +946,17 @@ describe("FieldPulse AI Frontend Application", () => {
       }),
     );
 
-    // 1. Field Technician: read & request only, no Add / Import Stock or Manage Inventory Managers
+    // 1. Field Technician: read & request only, no manager-only actions or Manage Inventory Managers
     seedAuthSession();
     window.history.pushState({}, "", "/inventory");
     const { unmount } = render(<App />);
     expect(await screen.findByText(/Field Technician \(Read & Request\)/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Ask AI to Check Stock/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Voice Entry Request/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Voice Product Entry/i })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /Request Part/i })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Add \/ Import Stock/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Manual Entry/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Import CSV \/ Excel/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /ERP Sync/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/Manage Inventory Managers/i)).not.toBeInTheDocument();
     unmount();
 
@@ -778,16 +977,16 @@ describe("FieldPulse AI Frontend Application", () => {
     );
     const { unmount: unmountInv } = render(<App />);
     expect(await screen.findByText(/Inventory Manager \(Add & Edit Stock\)/i)).toBeInTheDocument();
-    const ingestBtn = screen.getByRole("button", { name: /Add \/ Import Stock/i });
-    expect(ingestBtn).toBeInTheDocument();
-    fireEvent.click(ingestBtn);
+    const manualBtn = screen.getByRole("button", { name: /Manual Entry/i });
+    expect(manualBtn).toBeInTheDocument();
+    fireEvent.click(manualBtn);
     expect(await screen.findByRole("button", { name: /CSV \/ Excel Import/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /External ERP Sync/i })).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /Edit Stock/i })).toBeInTheDocument();
     expect(screen.queryByText(/Manage Inventory Managers/i)).not.toBeInTheDocument();
     unmountInv();
 
-    // 3. Operations Manager / Admin: approves adjustments, views all warehouses & manages managers
+    // 3. Operations Manager: approves adjustments, views all warehouses & manages managers
     useAuthStore.getState().setSession(
       "test-ops-jwt",
       {
@@ -803,6 +1002,8 @@ describe("FieldPulse AI Frontend Application", () => {
       new Date(Date.now() + 3600_000).toISOString(),
     );
     render(<App />);
+    expect(await screen.findByText(/^Operations Manager$/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Operations Manager \/ Admin/i)).not.toBeInTheDocument();
     expect(
       await screen.findByRole("heading", { name: /Approve Stock Adjustments/i }),
     ).toBeInTheDocument();
@@ -811,7 +1012,7 @@ describe("FieldPulse AI Frontend Application", () => {
     expect(await screen.findByText(/Manage Inventory Managers & Hub Personnel/i)).toBeInTheDocument();
   });
 
-  it("displays hub stock totals, yellow low-stock warning banner, and top menu on InventoryPage", async () => {
+  it("displays hub stock totals, yellow low-stock warning banner, provenance note, and consolidated action bar on InventoryPage", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockImplementation((url: string) => {
@@ -847,9 +1048,15 @@ describe("FieldPulse AI Frontend Application", () => {
     render(<App />);
 
     expect(await screen.findByText(/Total Available Stock per Hub/i)).toBeInTheDocument();
-    expect(screen.getByText(/Inventory Actions Menu:/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Inventory Actions Menu:/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Add \/ Import Stock/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Voice Entry Request/i })).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Baseline inventory includes seeded demonstration data/i),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Export CSV/i })).toBeInTheDocument();
-    expect(screen.queryByText(/Recommended Inventory Data Flow/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Voice Product Entry/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Ask AI Stock/i })).toBeInTheDocument();
     expect(screen.getByLabelText(/Select spare part/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Select hardware model/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Select check hub/i)).toBeInTheDocument();
@@ -857,5 +1064,793 @@ describe("FieldPulse AI Frontend Application", () => {
     const alertBanner = await screen.findByRole("alert");
     expect(alertBanner).toHaveTextContent(/Low Stock Warning:/i);
     expect(screen.getByText("Low Stock Warning")).toBeInTheDocument();
+  });
+
+  it("handles Knowledge Base PDF validation, clear, pending indexing, confirmation, category visibility, and input reset", async () => {
+    let documents = [
+      {
+        document_id: "SOP-402",
+        document_name: "SOP-402.pdf",
+        title: "Existing SOP Manual",
+        category: "sop",
+        mime_type: "application/pdf",
+        file_size_bytes: 2048,
+        total_pages: 4,
+        storage_uri: "local://SOP-402.pdf",
+        is_demo_seeded: true,
+        uploaded_by: "SYSTEM_SEED",
+        created_at: new Date().toISOString(),
+      },
+    ];
+    let resolveUpload!: (value: unknown) => void;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes("/knowledge/documents/DOC-NEW1")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              document: documents[1],
+              chunks: [
+                {
+                  chunk_id: "DOC-NEW1-P01",
+                  document_id: "DOC-NEW1",
+                  document_name: "rack-guide.pdf",
+                  page_number: 1,
+                  section_title: "1. Safety Overview",
+                  content: "Indexed page content for Rack 6 diagnostics.",
+                  relevance_score: 1.0,
+                },
+              ],
+            }),
+          });
+        }
+        if (url.includes("/knowledge/documents")) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => documents });
+        }
+        if (url.includes("/knowledge/upload")) {
+          return new Promise((resolve) => {
+            resolveUpload = resolve;
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+      }),
+    );
+
+    seedAuthSession();
+    window.history.pushState({}, "", "/knowledge");
+    render(<App />);
+
+    expect(await screen.findByText("SOP-402")).toBeInTheDocument();
+    // Filter to SOP so a newly uploaded technical_manual would normally be hidden unless reset
+    fireEvent.click(screen.getByRole("button", { name: /^SOP \(1\)$/i }));
+
+    const fileInput = screen.getByLabelText(/Choose PDF File/i) as HTMLInputElement;
+
+    // 1. Invalid extension rejected on selection
+    const badFile = new File(["hello"], "notes.txt", { type: "text/plain" });
+    fireEvent.change(fileInput, { target: { files: [badFile] } });
+    expect(
+      await screen.findByText(/Only \.pdf enterprise documents are supported\./i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Upload & Index PDF/i })).toBeDisabled();
+
+    // 2. Empty 0-byte PDF rejected on selection
+    const emptyPdf = new File([], "empty.pdf", { type: "application/pdf" });
+    fireEvent.change(fileInput, { target: { files: [emptyPdf] } });
+    expect(
+      await screen.findByText(/Selected PDF file is empty \(0 bytes\)/i),
+    ).toBeInTheDocument();
+
+    // 3. Valid PDF selected -> filename & formatted size visible, previous error cleared
+    const validPdf = new File([new Uint8Array(2048)], "rack-guide.pdf", {
+      type: "application/pdf",
+    });
+    fireEvent.change(fileInput, { target: { files: [validPdf] } });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByText("rack-guide.pdf")).toBeInTheDocument();
+    expect(screen.getByText("2.0 KB")).toBeInTheDocument();
+
+    // 4. Clear resets selection and DOM input value
+    fireEvent.click(screen.getByRole("button", { name: /Clear selected PDF/i }));
+    expect(screen.queryByText("rack-guide.pdf")).not.toBeInTheDocument();
+    expect(fileInput.value).toBe("");
+    expect(screen.getByRole("button", { name: /Upload & Index PDF/i })).toBeDisabled();
+
+    // 5. Re-select, enter title, submit -> pending indicator shown, then backend confirms indexing
+    fireEvent.change(screen.getByPlaceholderText(/Document Title/i), {
+      target: { value: "Rack 6 Field Guide" },
+    });
+    fireEvent.change(fileInput, { target: { files: [validPdf] } });
+    fireEvent.click(screen.getByRole("button", { name: /Upload & Index PDF/i }));
+
+    expect(
+      await screen.findByText(/Uploading and indexing PDF — extracting pages for RAG search/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Uploading and indexing PDF\.\.\./i }),
+    ).toBeDisabled();
+
+    const uploadedDoc = {
+      document_id: "DOC-NEW1",
+      document_name: "rack-guide.pdf",
+      title: "Rack 6 Field Guide",
+      category: "technical_manual",
+      mime_type: "application/pdf",
+      file_size_bytes: 2048,
+      total_pages: 7,
+      storage_uri: "local://DOC-NEW1_rack-guide.pdf",
+      is_demo_seeded: false,
+      uploaded_by: "TECH-101",
+      created_at: new Date().toISOString(),
+    };
+    documents = [...documents, uploadedDoc];
+
+    await act(async () => {
+      resolveUpload({
+        ok: true,
+        status: 201,
+        json: async () => uploadedDoc,
+      });
+    });
+
+    expect(
+      await screen.findByText(/Successfully uploaded and indexed — Ready for RAG search/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText("7 pages")).toBeInTheDocument();
+    // Appears both in confirmation badge and in the Indexed Documents list
+    expect(screen.getAllByText("DOC-NEW1").length).toBeGreaterThanOrEqual(2);
+    expect(fileInput.value).toBe("");
+    expect(await screen.findByText(/Indexed page content for Rack 6 diagnostics\./i)).toBeInTheDocument();
+  });
+
+  it("handles Inventory CSV/Excel/TSV validation, clear, import counts, partial-import errors, and failures", async () => {
+    let importAttempt = 0;
+    let resolveImport!: (value: unknown) => void;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes("/inventory/import")) {
+          importAttempt += 1;
+          return new Promise((resolve) => {
+            resolveImport = resolve;
+          });
+        }
+        if (url.includes("/inventory/report")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              total_skus: 0,
+              total_available_units: 0,
+              total_reserved_units: 0,
+              total_low_stock: 0,
+              recent_movements_count: 0,
+              warehouses: [],
+            }),
+          });
+        }
+        if (url.includes("/inventory/transactions")) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+        }
+        if (url.includes("/inventory")) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+      }),
+    );
+
+    useAuthStore.getState().setSession(
+      "inv-jwt",
+      {
+        technician_id: "INV-201",
+        name: "Meera Nair",
+        email: "meera.inv@fieldpulse.ai",
+        role: "inventory_manager",
+        assigned_hub: "HYD",
+        preferred_languages: ["English"],
+        is_active: true,
+        created_at: new Date().toISOString(),
+      },
+      new Date(Date.now() + 3600_000).toISOString(),
+    );
+    window.history.pushState({}, "", "/inventory");
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /Import CSV \/ Excel/i }));
+    const fileInput = screen.getByLabelText(/Choose CSV, Excel, or TSV File/i) as HTMLInputElement;
+
+    // 1. Invalid extension rejected
+    const badFile = new File(["bad"], "manual.pdf", { type: "application/pdf" });
+    fireEvent.change(fileInput, { target: { files: [badFile] } });
+    expect(
+      await screen.findByText(/Unsupported file format\. Please choose a \.csv, \.xlsx, or \.tsv file\./i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Upload & Import Sheet/i })).toBeDisabled();
+
+    // 2. Empty file rejected
+    const emptyCsv = new File([], "empty.csv", { type: "text/csv" });
+    fireEvent.change(fileInput, { target: { files: [emptyCsv] } });
+    expect(
+      await screen.findByText(/Selected file is empty \(0 bytes\)/i),
+    ).toBeInTheDocument();
+
+    // 3. Valid CSV selected & cleared
+    const validCsv = new File(["part_id,available_quantity\nPSU-750W,5"], "stock.csv", {
+      type: "text/csv",
+    });
+    fireEvent.change(fileInput, { target: { files: [validCsv] } });
+    expect(screen.getByText("stock.csv")).toBeInTheDocument();
+    expect(screen.getByText(`${validCsv.size} B`)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Clear selected spreadsheet/i }));
+    expect(screen.queryByText("stock.csv")).not.toBeInTheDocument();
+    expect(fileInput.value).toBe("");
+
+    // 4. Clean import -> green confirmation with counts + reset input
+    fireEvent.change(fileInput, { target: { files: [validCsv] } });
+    fireEvent.click(screen.getByRole("button", { name: /Upload & Import Sheet/i }));
+    expect(
+      await screen.findByText(/Uploading and importing inventory records\.\.\./i),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      resolveImport({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          source: "spreadsheet:stock.csv",
+          imported_count: 3,
+          created_count: 1,
+          updated_count: 2,
+          errors: [],
+          items: [],
+        }),
+      });
+    });
+
+    expect(
+      await screen.findByText(/Inventory import complete \(spreadsheet:stock\.csv\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText("3 imported")).toBeInTheDocument();
+    expect(screen.getByText("1 created")).toBeInTheDocument();
+    expect(screen.getByText("2 updated")).toBeInTheDocument();
+    expect(fileInput.value).toBe("");
+
+    // 5. Partial import -> amber warning + row errors shown
+    fireEvent.change(fileInput, { target: { files: [validCsv] } });
+    fireEvent.click(screen.getByRole("button", { name: /Upload & Import Sheet/i }));
+    expect(
+      await screen.findByText(/Uploading and importing inventory records\.\.\./i),
+    ).toBeInTheDocument();
+    await act(async () => {
+      resolveImport({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          source: "spreadsheet:stock.csv",
+          imported_count: 2,
+          created_count: 1,
+          updated_count: 1,
+          errors: ["Row 3: missing part_id / sku", "Row 5 (FAN-1): invalid numeric quantity"],
+          items: [],
+        }),
+      });
+    });
+
+    expect(
+      await screen.findByText(/Partial import complete \(spreadsheet:stock\.csv\) — 2 rows rejected/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText("2 rejected")).toBeInTheDocument();
+    expect(screen.getByText("Row 3: missing part_id / sku")).toBeInTheDocument();
+    expect(screen.getByText("Row 5 (FAN-1): invalid numeric quantity")).toBeInTheDocument();
+
+    // 6. Request-level failure -> rose alert inside import panel (not blue success banner)
+    fireEvent.change(fileInput, { target: { files: [validCsv] } });
+    fireEvent.click(screen.getByRole("button", { name: /Upload & Import Sheet/i }));
+    expect(
+      await screen.findByText(/Uploading and importing inventory records\.\.\./i),
+    ).toBeInTheDocument();
+    await act(async () => {
+      resolveImport({
+        ok: false,
+        status: 422,
+        statusText: "Unprocessable Entity",
+        json: async () => ({ message: "Spreadsheet contains no data rows" }),
+      });
+    });
+
+    expect(importAttempt).toBe(3);
+    const importErrAlert = await screen.findByRole("alert");
+    expect(importErrAlert).toHaveTextContent(/Spreadsheet contains no data rows/i);
+    expect(importErrAlert.className).toContain("bg-rose-50");
+  });
+
+  it("enforces Admin-only Knowledge Base delete visibility, confirmation, refresh, and error handling", async () => {
+    let docs = [
+      {
+        document_id: "TECHM-405",
+        document_name: "rack-guide.pdf",
+        title: "Rack 6 Custom Guide",
+        category: "technical_manual",
+        mime_type: "application/pdf",
+        file_size_bytes: 2048,
+        total_pages: 3,
+        storage_uri: "local://TECHM-405_rack-guide.pdf",
+        is_demo_seeded: false,
+        uploaded_by: "TECH-101",
+        created_at: new Date().toISOString(),
+      },
+    ];
+    let deleteShouldFail = true;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.includes("/knowledge/documents/TECHM-405") && init?.method === "DELETE") {
+          if (deleteShouldFail) {
+            return Promise.resolve({
+              ok: false,
+              status: 500,
+              statusText: "Internal Server Error",
+              json: async () => ({ message: "Storage delete failed" }),
+            });
+          }
+          docs = [];
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              status: "deleted",
+              document_id: "TECHM-405",
+              title: "Rack 6 Custom Guide",
+              category: "technical_manual",
+              storage_cleaned: true,
+              audit_id: "AUD-DEL01",
+              message: "Deleted Knowledge Base document 'Rack 6 Custom Guide' (TECHM-405).",
+            }),
+          });
+        }
+        if (url.includes("/knowledge/documents/TECHM-405")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              document: docs[0],
+              chunks: [
+                {
+                  chunk_id: "TECHM-405-P01",
+                  document_id: "TECHM-405",
+                  document_name: "rack-guide.pdf",
+                  page_number: 1,
+                  section_title: "1. Overview",
+                  content: "Custom guide page 1.",
+                  relevance_score: 1.0,
+                },
+              ],
+            }),
+          });
+        }
+        if (url.includes("/knowledge/documents")) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => docs });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+      }),
+    );
+
+    // 1. Non-Admin (technician) does NOT see Delete button
+    seedAuthSession();
+    window.history.pushState({}, "", "/knowledge");
+    const { unmount } = render(<App />);
+    expect(await screen.findByText("TECHM-405")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Delete TECHM-405/i })).not.toBeInTheDocument();
+    unmount();
+
+    // 2. Admin sees Delete button, confirmation dialog with title & ID, and handles failure + success
+    useAuthStore.getState().setSession(
+      "admin-jwt",
+      {
+        technician_id: "TECH-103",
+        name: "Arjun Verma",
+        email: "admin@fieldpulse.ai",
+        role: "admin",
+        assigned_hub: "HYD",
+        preferred_languages: ["English"],
+        is_active: true,
+        created_at: new Date().toISOString(),
+      },
+      new Date(Date.now() + 3600_000).toISOString(),
+    );
+    window.history.pushState({}, "", "/knowledge");
+    render(<App />);
+
+    const docBtn = await screen.findByText("TECHM-405");
+    fireEvent.click(docBtn);
+    expect(await screen.findByText("Custom guide page 1.")).toBeInTheDocument();
+
+    const deleteBtn = screen.getByRole("button", { name: /Delete TECHM-405/i });
+    fireEvent.click(deleteBtn);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(/Rack 6 Custom Guide/i);
+    expect(dialog).toHaveTextContent(/ID: TECHM-405/i);
+
+    // Failed delete shows error and does not falsely report success
+    fireEvent.click(screen.getByRole("button", { name: /Confirm Delete/i }));
+    expect(await screen.findByText(/Storage delete failed/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Deleted Knowledge Base document/i)).not.toBeInTheDocument();
+
+    // Retry succeeds -> closes dialog, refreshes list, clears selected doc chunks, shows success
+    deleteShouldFail = false;
+    fireEvent.click(screen.getByRole("button", { name: /Confirm Delete/i }));
+
+    expect(
+      await screen.findByText(/Deleted Knowledge Base document 'Rack 6 Custom Guide' \(TECHM-405\)\./i),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByText("TECHM-405")).not.toBeInTheDocument();
+    });
+    expect(screen.queryByText("Custom guide page 1.")).not.toBeInTheDocument();
+  });
+
+  it("handles Dashboard API errors with Retry, empty states, corrected labels, and Pending Confirmations routing", async () => {
+    seedAuthSession();
+    let summaryFail = true;
+    let activityFail = true;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes("/dashboard/summary")) {
+          if (summaryFail) {
+            return Promise.resolve({
+              ok: false,
+              status: 500,
+              statusText: "Internal Server Error",
+              json: async () => ({ message: "Summary backend unavailable" }),
+            });
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              total_work_orders: 2,
+              open_work_orders: 1,
+              completed_work_orders: 1,
+              pending_confirmations: 1,
+              available_spare_parts: 15,
+              low_stock_components: 0,
+              active_voice_sessions: 0,
+              avg_ai_response_latency_ms: 320,
+              voice_session_status: "Standby",
+              active_hubs_count: 1,
+              total_units_consumed: 4,
+              top_used_part: null,
+              top_used_part_units: 0,
+              top_consumed_products: [],
+              demand_by_city: [],
+              work_orders_by_status: [],
+              inventory_by_part: [],
+              escalated_work_orders_count: 1,
+              critical_escalations_count: 1,
+              escalations: [
+                {
+                  work_order_id: "WO-9852",
+                  rack_id: "Rack 6",
+                  warehouse: "HYD",
+                  city: "Hyderabad",
+                  technician_id: "TECH-101",
+                  status: "in_progress",
+                  age_hours: 12.5,
+                  escalation_level: "critical",
+                  escalation_message: "Admin Alert: stalled",
+                  notify_admin: true,
+                },
+              ],
+            }),
+          });
+        }
+        if (url.includes("/dashboard/activity")) {
+          if (activityFail) {
+            return Promise.resolve({
+              ok: false,
+              status: 503,
+              statusText: "Service Unavailable",
+              json: async () => ({ message: "Activity feed unavailable" }),
+            });
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              recent_activities: [],
+              recent_incidents: [],
+              latency_series: [],
+            }),
+          });
+        }
+        if (url.includes("/actions")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                action_id: "ACT-INV-1",
+                action_type: "stock_adjustment",
+                status: "PENDING",
+              },
+            ],
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+      }),
+    );
+
+    render(<App />);
+
+    // Executive subtitle + corrected labels
+    expect(
+      await screen.findByText(
+        /Voice-assisted infrastructure diagnostics, knowledge retrieval, and safety-gated maintenance operations\./i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Most Used Spare Parts \(Maintenance Demand\)/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Top Spare-Part Stock Levels \(Available vs\. Reserved\)/i),
+    ).toBeInTheDocument();
+
+    // Summary + Activity error banners appear with Retry buttons (not silent zeros)
+    expect(
+      await screen.findByText(/Unable to load live dashboard metrics/i, {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByText(
+        /Unable to load recent technician activities and incident reports/i,
+        {},
+        { timeout: 4000 },
+      ),
+    ).toBeInTheDocument();
+
+    // Retry summary -> recovers metrics while activity error remains independent
+    summaryFail = false;
+    const retryButtons = screen.getAllByRole("button", { name: /Retry/i });
+    fireEvent.click(retryButtons[0]);
+
+    expect(await screen.findByText(/4 total units requested/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Unable to load live dashboard metrics/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/Unable to load recent technician activities and incident reports/i),
+    ).toBeInTheDocument();
+
+    // Empty states for charts
+    expect(
+      screen.getByText(/No spare-part maintenance demand recorded yet\./i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/No spare-part stock records available yet\./i),
+    ).toBeInTheDocument();
+
+    // Retry activity -> shows empty states for activities and incidents
+    activityFail = false;
+    fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
+    expect(
+      await screen.findByText(/No recent technician activities recorded yet\./i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/No incident reports indexed yet\./i)).toBeInTheDocument();
+
+    // Escalation card links to the work order's status filter
+    const escLink = screen.getByRole("link", { name: /WO-9852/i });
+    expect(escLink).toHaveAttribute("href", "/work-orders?status=in_progress");
+
+    // Pending Confirmations routes to /inventory when only stock_adjustment is pending
+    const pendingLink = await screen.findByRole("link", {
+      name: /Pending Confirmations: 1 stock approval\(s\) in Inventory/i,
+    });
+    expect(pendingLink).toHaveAttribute("href", "/inventory");
+  });
+
+  it("handles Inventory error/retry, search/sort, history sources, stock adjustment confirmation, and banner tones", async () => {
+    let failInventory = true;
+    let resolveStockPatch!: (value: unknown) => void;
+    let stockPatchCalls = 0;
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (url.includes("/inventory/PSU-750W/stock") && init?.method === "PATCH") {
+          stockPatchCalls += 1;
+          return new Promise((resolve) => {
+            resolveStockPatch = resolve;
+          });
+        }
+        if (url.includes("/inventory/report")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              total_skus: 2,
+              total_available_units: 7,
+              total_reserved_units: 1,
+              total_low_stock: 1,
+              recent_movements_count: 2,
+              warehouses: [],
+            }),
+          });
+        }
+        if (url.includes("/inventory/transactions")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                transaction_id: "TX-1",
+                part_id: "PSU-750W",
+                warehouse_location: "HYD",
+                delta_available: 4,
+                delta_reserved: 0,
+                reason: "[CSV/EXCEL IMPORT] stock.csv",
+                reference_id: "IMP-1",
+                performed_by: "INV-201",
+                created_at: "2026-12-05T10:00:00Z",
+              },
+              {
+                transaction_id: "TX-2",
+                part_id: "FAN-MOD-R750",
+                warehouse_location: "BLR",
+                delta_available: 2,
+                delta_reserved: 0,
+                reason: "[ERP SYNC: SAP_S4HANA] Batch ERP-1",
+                reference_id: "ERP-1",
+                performed_by: "INV-201",
+                created_at: "2026-12-05T11:00:00Z",
+              },
+            ],
+          });
+        }
+        if (url.includes("/inventory")) {
+          if (failInventory) {
+            return Promise.resolve({
+              ok: false,
+              status: 500,
+              statusText: "Internal Server Error",
+              json: async () => ({ message: "Inventory database unreachable" }),
+            });
+          }
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                part_id: "PSU-750W",
+                part_name: "750W Platinum PSU",
+                part_description: "Hot-plug server power supply",
+                hardware_compatibility: ["Dell PowerEdge R750"],
+                warehouse_location: "HYD",
+                available_quantity: 6,
+                reserved_quantity: 1,
+                minimum_stock_level: 2,
+                is_low_stock: false,
+                last_updated: new Date().toISOString(),
+              },
+              {
+                part_id: "FAN-MOD-R750",
+                part_name: "Chassis Cooling Fan",
+                part_description: "High-RPM thermal fan",
+                hardware_compatibility: ["Dell PowerEdge R750"],
+                warehouse_location: "BLR",
+                available_quantity: 1,
+                reserved_quantity: 0,
+                minimum_stock_level: 2,
+                is_low_stock: true,
+                last_updated: new Date().toISOString(),
+              },
+            ],
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+      }),
+    );
+
+    useAuthStore.getState().setSession(
+      "inv-jwt",
+      {
+        technician_id: "INV-201",
+        name: "Meera Nair",
+        email: "meera.inv@fieldpulse.ai",
+        role: "inventory_manager",
+        assigned_hub: "HYD",
+        preferred_languages: ["English"],
+        is_active: true,
+        created_at: new Date().toISOString(),
+      },
+      new Date(Date.now() + 3600_000).toISOString(),
+    );
+    window.history.pushState({}, "", "/inventory");
+    render(<App />);
+
+    // 1. Error state with Retry button (waits for React Query retry: 1)
+    expect(
+      await screen.findByText(/Unable to load inventory: Inventory database unreachable/i, {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+
+    failInventory = false;
+    fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
+
+    expect(await screen.findByText("750W Platinum PSU")).toBeInTheDocument();
+    expect(screen.getByText("Chassis Cooling Fan")).toBeInTheDocument();
+
+    // 2. Movement history shows readable Source badges & timestamp
+    expect(screen.getByText("Spreadsheet")).toBeInTheDocument();
+    expect(screen.getByText("ERP Batch (Simulated)")).toBeInTheDocument();
+
+    // 3. Search & empty state + Sort
+    const searchInput = screen.getByLabelText(/Search inventory/i);
+    fireEvent.change(searchInput, { target: { value: "nonexistent-sku" } });
+    expect(
+      screen.getByText(/No spare parts match your current search or filters\./i),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Clear Search & Filters/i }));
+    expect(screen.getByText("750W Platinum PSU")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Sort inventory/i), {
+      target: { value: "low_stock" },
+    });
+
+    // 4. +2 restock opens confirmation dialog and prevents duplicate PATCHes
+    const plusTwoButtons = screen.getAllByRole("button", { name: /\+2/i });
+    fireEvent.click(plusTwoButtons[1]); // PSU-750W (second row when sorted low_stock first)
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(/Confirm Direct Stock Adjustment/i);
+    expect(dialog).toHaveTextContent(/PSU-750W/i);
+    expect(dialog).toHaveTextContent(/\+2/);
+
+    const confirmBtn = screen.getByRole("button", { name: /Confirm Stock Update/i });
+    fireEvent.click(confirmBtn);
+    fireEvent.click(confirmBtn);
+    await waitFor(() => expect(stockPatchCalls).toBe(1));
+
+    // Failure -> red error banner
+    await act(async () => {
+      resolveStockPatch({
+        ok: false,
+        status: 500,
+        statusText: "Internal Server Error",
+        json: async () => ({ message: "Stock update rejected by server" }),
+      });
+    });
+    const errText = await screen.findByText(/Stock update rejected by server/i);
+    const errBanner = errText.closest('[role="alert"]');
+    expect(errBanner).not.toBeNull();
+    expect(errBanner!.className).toContain("bg-rose-50");
+
+    // Retry +2 -> green success banner
+    fireEvent.click(screen.getAllByRole("button", { name: /\+2/i })[1]);
+    fireEvent.click(await screen.findByRole("button", { name: /Confirm Stock Update/i }));
+    await waitFor(() => expect(stockPatchCalls).toBe(2));
+    await act(async () => {
+      resolveStockPatch({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          part_id: "PSU-750W",
+          part_name: "750W Platinum PSU",
+          part_description: "Hot-plug server power supply",
+          hardware_compatibility: ["Dell PowerEdge R750"],
+          warehouse_location: "HYD",
+          available_quantity: 8,
+          reserved_quantity: 1,
+          minimum_stock_level: 2,
+          is_low_stock: false,
+          last_updated: new Date().toISOString(),
+        }),
+      });
+    });
+    const okBanner = await screen.findByRole("status");
+    expect(okBanner).toHaveTextContent(/Updated PSU-750W \(available: 8\)/i);
+    expect(okBanner.className).toContain("bg-emerald-50");
   });
 });

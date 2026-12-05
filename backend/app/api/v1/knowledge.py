@@ -5,11 +5,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 
 from app.core.config import get_settings
-from app.dependencies.auth import get_current_technician, get_repository
+from app.dependencies.auth import get_current_technician, get_repository, require_roles
 from app.repositories.interfaces import FieldPulseRepository
 from app.schemas.auth import TechnicianProfile
 from app.schemas.knowledge import (
     DocumentCategory,
+    KnowledgeDocumentDeleteResponse,
     KnowledgeDocumentResponse,
     KnowledgeSearchRequest,
     KnowledgeSearchResponse,
@@ -65,3 +66,16 @@ async def search_knowledge(
 ) -> KnowledgeSearchResponse:
     """Perform cross-language RAG search across English SOPs and historical RCAs."""
     return await RagService(repo, get_settings()).search(payload)
+
+
+@router.delete("/documents/{document_id}", response_model=KnowledgeDocumentDeleteResponse)
+async def delete_document(
+    document_id: str,
+    current: TechnicianProfile = Depends(require_roles("admin")),
+    repo: FieldPulseRepository = Depends(get_repository),
+) -> KnowledgeDocumentDeleteResponse:
+    """Admin-only deletion of a Knowledge Base document, its RAG chunks, and stored PDF."""
+    return await RagService(repo, get_settings()).delete_document(
+        document_id=document_id,
+        admin_id=current.technician_id,
+    )

@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -9,6 +10,7 @@ import aiosqlite
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
 from app.db.sqlite import SQLiteDatabase
+from app.repositories.interfaces import compute_next_document_id
 
 
 def _now_iso() -> str:
@@ -763,6 +765,98 @@ class SQLiteRepository:
                 item["keywords"] = json.loads(item.pop("keywords_json"))
                 results.append(item)
             return results
+
+    async def _insert_knowledge_document_and_chunks(
+        self,
+        conn: aiosqlite.Connection,
+        doc: dict[str, Any],
+        chunks: list[dict[str, Any]],
+    ) -> None:
+        try:
+            await conn.execute(
+                """
+                INSERT INTO knowledge_documents (
+                    document_id, document_name, title, category, file_path, mime_type,
+                    file_size_bytes, total_pages, storage_uri, is_demo_seeded,
+                    uploaded_by, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    doc["document_id"],
+                    doc["document_name"],
+                    doc["title"],
+                    doc["category"],
+                    doc["file_path"],
+                    doc["mime_type"],
+                    int(doc["file_size_bytes"]),
+                    int(doc["total_pages"]),
+                    doc["storage_uri"],
+                    1 if doc.get("is_demo_seeded", False) else 0,
+                    doc["uploaded_by"],
+                    doc.get("created_at") or _now_iso(),
+                ),
+            )
+        except aiosqlite.IntegrityError as exc:
+            raise ConflictError(
+                f"Knowledge document '{doc['document_id']}' already exists"
+            ) from exc
+
+        for chunk in chunks:
+            try:
+                await conn.execute(
+                    """
+                    INSERT INTO knowledge_chunks (
+                        chunk_id, document_id, document_name, page_number,
+                        section_title, content, keywords_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        chunk["chunk_id"],
+                        doc["document_id"],
+                        doc["document_name"],
+                        int(chunk["page_number"]),
+                        chunk["section_title"],
+                        chunk["content"],
+                        json.dumps(chunk.get("keywords", [])),
+                    ),
+                )
+            except aiosqlite.IntegrityError as exc:
+                raise ConflictError(
+                    f"Knowledge chunk '{chunk['chunk_id']}' already exists"
+                ) from exc
+
+    async def create_knowledge_document(
+        self, doc: dict[str, Any], chunks: list[dict[str, Any]]
+    ) -> None:
+        """Insert a new knowledge document and chunks without overwriting existing records."""
+        async with self.db.write_transaction() as conn:
+            await self._insert_knowledge_document_and_chunks(conn, doc, chunks)
+
+    async def create_knowledge_document_sequential(
+        self,
+        prefix: str,
+        initial_number: int,
+        build_bundle: Callable[[str], tuple[dict[str, Any], list[dict[str, Any]]]],
+    ) -> dict[str, Any]:
+        """Atomically allocate the next prefix-scoped ID and insert the document."""
+        async with self.db.write_transaction() as conn:
+            cur = await conn.execute(
+                "SELECT document_id FROM knowledge_documents WHERE document_id LIKE ?",
+                (f"{prefix}-%",),
+            )
+            existing_ids = [str(r["document_id"]) for r in await cur.fetchall()]
+            doc_id = compute_next_document_id(existing_ids, prefix, initial_number)
+            doc, chunks = build_bundle(doc_id)
+            await self._insert_knowledge_document_and_chunks(conn, doc, chunks)
+            return doc
+
+    async def delete_knowledge_document(self, document_id: str) -> None:
+        """Delete a knowledge document and cascade-delete its chunks."""
+        async with self.db.write_transaction() as conn:
+            await conn.execute(
+                "DELETE FROM knowledge_documents WHERE document_id = ?",
+                (document_id,),
+            )
 
     async def upsert_knowledge_document(
         self, doc: dict[str, Any], chunks: list[dict[str, Any]]

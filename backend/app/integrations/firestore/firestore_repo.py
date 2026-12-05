@@ -1,12 +1,15 @@
 """Google Cloud Firestore repository adapter (Stage 2 production database)."""
 
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from google.api_core.exceptions import AlreadyExists
 from google.cloud import firestore
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationAppError
+from app.repositories.interfaces import compute_next_document_id
 
 
 def _now_iso() -> str:
@@ -323,6 +326,57 @@ class FirestoreRepository:
         if document_id:
             ref = ref.where("document_id", "==", document_id)
         return [d.to_dict() async for d in ref.stream()]
+
+    async def create_knowledge_document(
+        self, doc: dict[str, Any], chunks: list[dict[str, Any]]
+    ) -> None:
+        """Create a new knowledge document atomically without overwriting existing documents."""
+        doc_ref = self.client.collection("knowledge_documents").document(doc["document_id"])
+        try:
+            await doc_ref.create(doc)
+        except AlreadyExists as exc:
+            raise ConflictError(
+                f"Knowledge document '{doc['document_id']}' already exists"
+            ) from exc
+
+        for chunk in chunks:
+            try:
+                await self.client.collection("knowledge_chunks").document(chunk["chunk_id"]).create(
+                    chunk
+                )
+            except AlreadyExists as exc:
+                await self.delete_knowledge_document(doc["document_id"])
+                raise ConflictError(
+                    f"Knowledge chunk '{chunk['chunk_id']}' already exists"
+                ) from exc
+
+    async def create_knowledge_document_sequential(
+        self,
+        prefix: str,
+        initial_number: int,
+        build_bundle: Callable[[str], tuple[dict[str, Any], list[dict[str, Any]]]],
+    ) -> dict[str, Any]:
+        """Allocate the next prefix-scoped ID and insert atomically with AlreadyExists retries."""
+        for _ in range(5):
+            docs = await self.list_knowledge_documents()
+            existing_ids = [str(d["document_id"]) for d in docs]
+            doc_id = compute_next_document_id(existing_ids, prefix, initial_number)
+            doc, chunks = build_bundle(doc_id)
+            try:
+                await self.create_knowledge_document(doc, chunks)
+                return doc
+            except ConflictError:
+                continue
+        raise ConflictError(
+            f"Unable to allocate unique sequential document ID for prefix '{prefix}' after retries"
+        )
+
+    async def delete_knowledge_document(self, document_id: str) -> None:
+        """Delete a knowledge document and its chunks from Firestore."""
+        chunks = await self.list_knowledge_chunks(document_id=document_id)
+        for chunk in chunks:
+            await self.client.collection("knowledge_chunks").document(chunk["chunk_id"]).delete()
+        await self.client.collection("knowledge_documents").document(document_id).delete()
 
     async def upsert_knowledge_document(
         self, doc: dict[str, Any], chunks: list[dict[str, Any]]

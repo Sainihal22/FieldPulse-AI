@@ -12,6 +12,7 @@ import type {
   InventoryTransaction,
   KnowledgeChunk,
   KnowledgeDocument,
+  KnowledgeDocumentDeleteResponse,
   KnowledgeSearchResponse,
   PendingAction,
   RecordedConversationMessage,
@@ -260,6 +261,12 @@ export const fieldpulseApi = {
       body: form,
     });
   },
+
+  deleteDocument: (documentId: string) =>
+    apiFetch<KnowledgeDocumentDeleteResponse>(
+      `/knowledge/documents/${encodeURIComponent(documentId)}`,
+      { method: "DELETE" },
+    ),
 
   searchKnowledge: (payload: {
     query: string;

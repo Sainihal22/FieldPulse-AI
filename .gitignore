@@ -16,6 +16,10 @@ frontend/dist/
 frontend/.vite/
 *.tsbuildinfo
 
+backend/package-lock.json
+backend/test_output.txt
+
+
 # Environment & Secrets
 .env
 .env.local

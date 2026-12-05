@@ -1,10 +1,10 @@
 """Cross-language RAG retrieval and PDF ingestion service."""
 
 import io
+import logging
 import math
 import re
 import time
-import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -12,16 +12,41 @@ from typing import Any
 from pypdf import PdfReader
 
 from app.core.config import Settings
-from app.core.exceptions import NotFoundError, ValidationAppError
+from app.core.exceptions import (
+    AppException,
+    ConflictError,
+    NotFoundError,
+    ValidationAppError,
+)
 from app.repositories.interfaces import FieldPulseRepository
 from app.schemas.knowledge import (
     DocumentCategory,
     IncidentTicketResponse,
     KnowledgeChunkResponse,
+    KnowledgeDocumentDeleteResponse,
     KnowledgeDocumentResponse,
     KnowledgeSearchRequest,
     KnowledgeSearchResponse,
 )
+from app.services.audit_service import AuditService
+
+logger = logging.getLogger(__name__)
+_VALID_DOC_ID_RE = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
+
+CATEGORY_ID_PREFIXES: dict[DocumentCategory, tuple[str, int]] = {
+    "technical_manual": ("TECHM", 400),
+    "incident_report": ("INCR", 400),
+    "maintenance_checklist": ("MCHK", 400),
+    "safety_guideline": ("SAFE", 400),
+    "inventory_catalogue": ("INVC", 400),
+    "warranty_agreement": ("WARR", 400),
+    "network_diagram": ("NDIAG", 400),
+    "troubleshooting_faq": ("TFAQ", 400),
+    "sop": ("SOP", 400),
+    "hardware_manual": ("HWM", 100),
+    "network_doc": ("NET", 200),
+    "rca": ("RCA", 300),
+}
 
 # Cross-language Hinglish / Hindi / Nepali / Telugu technical synonym expansion map
 _VERNACULAR_SYNONYMS: dict[str, str] = {
@@ -221,37 +246,18 @@ class RagService:
         if total_pages == 0:
             raise ValidationAppError("Uploaded PDF has zero readable pages")
 
-        doc_id = f"DOC-{uuid.uuid4().hex[:6].upper()}"
-        stored_name = f"{doc_id}_{safe_name}"
+        if category not in CATEGORY_ID_PREFIXES:
+            raise ValidationAppError(f"Unsupported document category: {category}")
+        prefix, initial_number = CATEGORY_ID_PREFIXES[category]
 
-        if self.settings.storage_backend == "gcs":
-            from app.integrations.storage.gcs_storage import GCSStorageAdapter
-
-            gcs = GCSStorageAdapter(
-                bucket_name=self.settings.gcs_sop_bucket,
-                project_id=self.settings.gcp_project_id,
-            )
-            storage_uri = await gcs.upload_bytes(stored_name, content, "application/pdf")
-            file_path = storage_uri
-        else:
-            upload_dir = self.settings.resolve_path(self.settings.local_upload_dir)
-            upload_dir.mkdir(parents=True, exist_ok=True)
-            dest = upload_dir / stored_name
-            dest.write_bytes(content)
-            file_path = str(dest)
-            storage_uri = f"local://{stored_name}"
-
-        chunks: list[dict[str, Any]] = []
+        parsed_pages: list[dict[str, Any]] = []
         for idx, page in enumerate(reader.pages, start=1):
             text = (page.extract_text() or "").strip()
             if not text:
                 text = f"(No extractable text on page {idx})"
             first_line = text.splitlines()[0].strip() if text.splitlines() else f"Page {idx}"
-            chunks.append(
+            parsed_pages.append(
                 {
-                    "chunk_id": f"{doc_id}-P{idx:02d}",
-                    "document_id": doc_id,
-                    "document_name": safe_name,
                     "page_number": idx,
                     "section_title": first_line[:140],
                     "content": " ".join(text.split()),
@@ -260,22 +266,219 @@ class RagService:
             )
 
         now = datetime.now(UTC).isoformat()
-        doc_record = {
-            "document_id": doc_id,
-            "document_name": safe_name,
-            "title": title.strip() or safe_name,
-            "category": category,
-            "file_path": file_path,
-            "mime_type": "application/pdf",
-            "file_size_bytes": len(content),
-            "total_pages": total_pages,
-            "storage_uri": storage_uri,
-            "is_demo_seeded": False,
-            "uploaded_by": uploaded_by,
-            "created_at": now,
-        }
-        await self.repo.upsert_knowledge_document(doc_record, chunks)
-        return KnowledgeDocumentResponse(**doc_record)
+        resolved_title = title.strip() or safe_name
+        use_gcs = self.settings.storage_backend == "gcs"
+        upload_dir = self.settings.resolve_path(self.settings.local_upload_dir)
+
+        def _build_bundle(doc_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+            stored_name = f"{doc_id}_{safe_name}"
+            if use_gcs:
+                storage_uri = f"gs://{self.settings.gcs_sop_bucket}/{stored_name}"
+                file_path = storage_uri
+            else:
+                file_path = str(upload_dir / stored_name)
+                storage_uri = f"local://{stored_name}"
+
+            chunks = [
+                {
+                    "chunk_id": f"{doc_id}-P{page['page_number']:02d}",
+                    "document_id": doc_id,
+                    "document_name": safe_name,
+                    "page_number": page["page_number"],
+                    "section_title": page["section_title"],
+                    "content": page["content"],
+                    "keywords": page["keywords"],
+                }
+                for page in parsed_pages
+            ]
+            doc_record = {
+                "document_id": doc_id,
+                "document_name": safe_name,
+                "title": resolved_title,
+                "category": category,
+                "file_path": file_path,
+                "mime_type": "application/pdf",
+                "file_size_bytes": len(content),
+                "total_pages": total_pages,
+                "storage_uri": storage_uri,
+                "is_demo_seeded": False,
+                "uploaded_by": uploaded_by,
+                "created_at": now,
+            }
+            return doc_record, chunks
+
+        created_doc = await self.repo.create_knowledge_document_sequential(
+            prefix=prefix,
+            initial_number=initial_number,
+            build_bundle=_build_bundle,
+        )
+        stored_name = f"{created_doc['document_id']}_{safe_name}"
+
+        try:
+            if use_gcs:
+                from app.integrations.storage.gcs_storage import GCSStorageAdapter
+
+                gcs = GCSStorageAdapter(
+                    bucket_name=self.settings.gcs_sop_bucket,
+                    project_id=self.settings.gcp_project_id,
+                )
+                await gcs.upload_bytes(stored_name, content, "application/pdf")
+            else:
+                upload_dir.mkdir(parents=True, exist_ok=True)
+                dest = upload_dir / stored_name
+                dest.write_bytes(content)
+        except Exception:
+            if not use_gcs:
+                dest = upload_dir / stored_name
+                if dest.exists():
+                    dest.unlink()
+            await self.repo.delete_knowledge_document(created_doc["document_id"])
+            raise
+
+        return KnowledgeDocumentResponse(**created_doc)
+
+    async def _delete_stored_pdf(self, doc: dict[str, Any]) -> bool:
+        """Safely delete the stored PDF for a non-seeded document without path traversal."""
+        storage_uri = str(doc.get("storage_uri") or "").strip()
+        file_path_str = str(doc.get("file_path") or "").strip()
+
+        if storage_uri.startswith("local://"):
+            object_name = storage_uri.removeprefix("local://")
+            if (
+                not object_name
+                or object_name in {".", ".."}
+                or Path(object_name).name != object_name
+                or ".." in object_name
+            ):
+                raise ValidationAppError(
+                    "Invalid local storage reference; path traversal is not permitted"
+                )
+            upload_dir = self.settings.resolve_path(self.settings.local_upload_dir).resolve()
+            sample_dir = self.settings.resolve_path(self.settings.sample_data_dir).resolve()
+            target = (upload_dir / object_name).resolve()
+            if (
+                not target.is_relative_to(upload_dir)
+                or target.parent != upload_dir
+                or target.is_relative_to(sample_dir)
+            ):
+                raise ValidationAppError(
+                    "Refusing to delete file outside the configured upload directory"
+                )
+            if file_path_str:
+                resolved_path = Path(file_path_str).resolve()
+                if not resolved_path.is_relative_to(upload_dir) or resolved_path.is_relative_to(
+                    sample_dir
+                ):
+                    raise ValidationAppError(
+                        "Document file_path points outside the configured upload directory"
+                    )
+            if not target.exists():
+                return False
+            try:
+                target.unlink()
+                return True
+            except OSError as exc:
+                logger.error("Failed to delete local PDF %s: %s", target, exc)
+                raise AppException(
+                    500,
+                    "STORAGE_DELETE_FAILED",
+                    "Failed to delete stored PDF file; document record was preserved",
+                ) from exc
+
+        if storage_uri.startswith("gs://"):
+            if self.settings.storage_backend != "gcs" or not self.settings.gcs_sop_bucket:
+                logger.warning(
+                    "Cannot delete GCS PDF %s when storage_backend=%s",
+                    storage_uri,
+                    self.settings.storage_backend,
+                )
+                raise AppException(
+                    500,
+                    "STORAGE_DELETE_UNAVAILABLE",
+                    "GCS storage is not configured; stored PDF and document record were preserved",
+                )
+            gs_path = storage_uri.removeprefix("gs://")
+            if "/" not in gs_path:
+                raise ValidationAppError("Invalid GCS storage URI")
+            bucket_name, object_name = gs_path.split("/", 1)
+            if (
+                not object_name
+                or ".." in object_name
+                or bucket_name != self.settings.gcs_sop_bucket
+            ):
+                raise ValidationAppError("GCS object target does not match configured bucket")
+            from app.integrations.storage.gcs_storage import GCSStorageAdapter
+
+            gcs = GCSStorageAdapter(
+                bucket_name=bucket_name,
+                project_id=self.settings.gcp_project_id,
+            )
+            try:
+                return await gcs.delete_bytes(object_name)
+            except Exception as exc:
+                logger.error("Failed to delete GCS PDF %s: %s", storage_uri, exc)
+                raise AppException(
+                    500,
+                    "STORAGE_DELETE_FAILED",
+                    "Failed to delete GCS PDF object; document record was preserved",
+                ) from exc
+
+        logger.warning("Unsupported storage_uri '%s' during document delete", storage_uri)
+        raise AppException(
+            500,
+            "STORAGE_DELETE_UNSUPPORTED",
+            "Cannot safely identify stored PDF target; document record was preserved",
+        )
+
+    async def delete_document(
+        self, document_id: str, admin_id: str
+    ) -> KnowledgeDocumentDeleteResponse:
+        """Delete a non-seeded Knowledge Base document, its chunks, PDF file, and log audit."""
+        clean_id = document_id.strip()
+        if not _VALID_DOC_ID_RE.match(clean_id):
+            raise ValidationAppError("Invalid document ID format")
+
+        doc = await self.repo.get_knowledge_document(clean_id)
+        if not doc:
+            raise NotFoundError("KnowledgeDocument", clean_id)
+
+        if bool(doc.get("is_demo_seeded")) or str(doc.get("uploaded_by")) == "SYSTEM_SEED":
+            raise ConflictError(
+                f"Seeded demo document '{clean_id}' is protected and cannot be deleted"
+            )
+
+        storage_cleaned = await self._delete_stored_pdf(doc)
+        await self.repo.delete_knowledge_document(clean_id)
+
+        audit = await AuditService(self.repo).record_event(
+            technician_id=admin_id,
+            session_id=None,
+            user_query=f"Admin delete knowledge document {clean_id}",
+            tools_invoked=["delete_knowledge_document"],
+            tool_execution_status="SUCCESS",
+            proposed_operation={
+                "action": "delete_knowledge_document",
+                "document_id": clean_id,
+                "title": doc["title"],
+                "category": doc["category"],
+            },
+            confirmation_status="CONFIRMED",
+            final_db_changes={
+                "deleted_document_id": clean_id,
+                "title": doc["title"],
+                "category": doc["category"],
+                "storage_cleaned": storage_cleaned,
+            },
+        )
+        return KnowledgeDocumentDeleteResponse(
+            status="deleted",
+            document_id=clean_id,
+            title=str(doc["title"]),
+            category=doc["category"],
+            storage_cleaned=storage_cleaned,
+            audit_id=audit.audit_id,
+            message=f"Deleted Knowledge Base document '{doc['title']}' ({clean_id}).",
+        )
 
     async def search(self, req: KnowledgeSearchRequest) -> KnowledgeSearchResponse:
         """Search SOP passages and historical RCA tickets across languages."""

@@ -14,6 +14,7 @@ import {
   PackagePlus,
   PlusCircle,
   RefreshCw,
+  Search,
   ShieldCheck,
   Truck,
   Upload,
@@ -23,7 +24,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useState } from "react";
+import { type ChangeEvent, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { Badge, Button, Card } from "@/components/ui";
 import { CITY_HUBS, getHubCityName } from "@/constants/hubs";
@@ -31,10 +32,41 @@ import { fieldpulseApi } from "@/services/fieldpulseApi";
 import { useAuthStore } from "@/store/authStore";
 import type {
   InventoryCheckResult,
+  InventoryImportResult,
   InventoryItem,
   StockAdjustmentType,
   TechnicianRole,
 } from "@/types/api";
+
+const ALLOWED_SPREADSHEET_EXTENSIONS = [".csv", ".xlsx", ".tsv"];
+
+function formatSpreadsheetSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function deriveTxSource(
+  reason: string,
+  referenceId: string,
+): { label: string; tone: "blue" | "indigo" | "amber" | "emerald" | "slate" } | null {
+  if (reason.startsWith("[CSV/EXCEL IMPORT]")) {
+    return { label: "Spreadsheet", tone: "blue" };
+  }
+  if (reason.startsWith("[ERP SYNC:")) {
+    return { label: "ERP Batch (Simulated)", tone: "indigo" };
+  }
+  if (reason.startsWith("[DISCREPANCY]") || reason.startsWith("[DELIVERY]") || reason.startsWith("[QUANTITY_UPDATE]")) {
+    return { label: "Manual Edit", tone: "slate" };
+  }
+  if (referenceId.startsWith("ACT-")) {
+    return { label: "Approved Action", tone: "amber" };
+  }
+  if (referenceId.startsWith("WO-")) {
+    return { label: "Work Order", tone: "emerald" };
+  }
+  return null;
+}
 
 const ROLE_LABELS: Record<
   TechnicianRole,
@@ -49,11 +81,11 @@ const ROLE_LABELS: Record<
   inventory_manager: {
     label: "Inventory Manager (Add & Edit Stock)",
     summary:
-      "Bring stock in via Manual Entry, CSV/Excel upload, or External ERP sync, update quantities, correct discrepancies, view movement history, and approve lower-designation requests.",
+      "Bring stock in via Manual Entry, CSV/Excel upload, or simulated ERP batch sync, update quantities, correct discrepancies, view movement history, and approve lower-designation requests.",
     tone: "emerald",
   },
   operations_manager: {
-    label: "Operations Manager / Admin",
+    label: "Operations Manager",
     summary:
       "Manage inventory managers, approve stock adjustments & inventory manager voice requests, view all warehouses, and review inventory reports.",
     tone: "amber",
@@ -130,7 +162,25 @@ export function InventoryPage() {
   const [checkHub, setCheckHub] = useState("");
   const [showAllPermutations, setShowAllPermutations] = useState(true);
   const [checkResult, setCheckResult] = useState<InventoryCheckResult | null>(null);
-  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [actionBanner, setActionBanner] = useState<{
+    tone: "success" | "error";
+    text: string;
+  } | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<
+    "part_id" | "available_asc" | "available_desc" | "reserved_desc" | "low_stock"
+  >("part_id");
+  const [pendingDirectAdjustment, setPendingDirectAdjustment] = useState<{
+    partId: string;
+    warehouse: string;
+    delta: number;
+    reason: string;
+    type: StockAdjustmentType;
+  } | null>(null);
+  const adjustmentInFlightRef = useRef(false);
+
+  const showSuccess = (text: string) => setActionBanner({ tone: "success", text });
+  const showError = (text: string) => setActionBanner({ tone: "error", text });
 
   // 3-Method Inventory Data Ingestion state (Manual | CSV/Excel | External ERP)
   const [showIngestion, setShowIngestion] = useState(false);
@@ -147,6 +197,49 @@ export function InventoryPage() {
 
   // CSV / Excel Upload state
   const [importFile, setImportFile] = useState<File | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importResult, setImportResult] = useState<InventoryImportResult | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const importInFlightRef = useRef(false);
+
+  const resetImportFile = () => {
+    setImportFile(null);
+    if (importFileInputRef.current) {
+      importFileInputRef.current.value = "";
+    }
+  };
+
+  const handleImportFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    setImportError(null);
+    setImportResult(null);
+    const file = e.target.files?.[0] ?? null;
+    if (!file) {
+      resetImportFile();
+      return;
+    }
+    const lowerName = file.name.toLowerCase();
+    if (!ALLOWED_SPREADSHEET_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) {
+      setImportError(
+        "Unsupported file format. Please choose a .csv, .xlsx, or .tsv file.",
+      );
+      resetImportFile();
+      return;
+    }
+    if (file.size === 0) {
+      setImportError(
+        "Selected file is empty (0 bytes). Choose a non-empty .csv, .xlsx, or .tsv file.",
+      );
+      resetImportFile();
+      return;
+    }
+    setImportFile(file);
+  };
+
+  const handleClearImportFile = () => {
+    resetImportFile();
+    setImportError(null);
+    setImportResult(null);
+  };
 
   // External ERP Integration state
   const [erpSystem, setErpSystem] = useState("SAP_S4HANA");
@@ -183,7 +276,14 @@ export function InventoryPage() {
   const [newMgrEmail, setNewMgrEmail] = useState("");
   const [newMgrHub, setNewMgrHub] = useState("HYD");
 
-  const { data: rawItems = [] } = useQuery({
+  const {
+    data: rawItems = [],
+    isLoading: itemsLoading,
+    isError: itemsIsError,
+    error: itemsError,
+    refetch: refetchItems,
+    isFetching: itemsFetching,
+  } = useQuery({
     queryKey: ["inventory", warehouseFilter, lowStockOnly],
     queryFn: () => fieldpulseApi.listInventory(warehouseFilter || undefined, lowStockOnly),
   });
@@ -252,15 +352,40 @@ export function InventoryPage() {
     };
   });
 
-  const items = partFilter
-    ? rawItems.filter((item) =>
-        item.part_id.toLowerCase().includes(partFilter.trim().toLowerCase()),
-      )
-    : rawItems;
+  const filteredItems = rawItems.filter((item) => {
+    if (partFilter && !item.part_id.toLowerCase().includes(partFilter.trim().toLowerCase())) {
+      return false;
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      item.part_id.toLowerCase().includes(q) ||
+      item.part_name.toLowerCase().includes(q) ||
+      item.part_description.toLowerCase().includes(q)
+    );
+  });
+
+  const items = [...filteredItems].sort((a, b) => {
+    if (sortBy === "available_asc") return a.available_quantity - b.available_quantity;
+    if (sortBy === "available_desc") return b.available_quantity - a.available_quantity;
+    if (sortBy === "reserved_desc") return b.reserved_quantity - a.reserved_quantity;
+    if (sortBy === "low_stock") {
+      if (a.is_low_stock !== b.is_low_stock) return a.is_low_stock ? -1 : 1;
+      return a.available_quantity - b.available_quantity;
+    }
+    return a.part_id.localeCompare(b.part_id);
+  });
 
   const lowStockItems = items.filter((item) => item.is_low_stock);
 
-  const { data: transactions = [] } = useQuery({
+  const {
+    data: transactions = [],
+    isLoading: txLoading,
+    isError: txIsError,
+    error: txError,
+    refetch: refetchTx,
+    isFetching: txFetching,
+  } = useQuery({
     queryKey: ["inventory", "transactions"],
     queryFn: () => fieldpulseApi.listInventoryTransactions(),
   });
@@ -331,7 +456,7 @@ export function InventoryPage() {
         minimum_stock_level: Number(newPartMin),
       }),
     onSuccess: (created) => {
-      setActionMsg(
+      showSuccess(
         `Added spare part ${created.part_id} (${created.available_quantity} units in ${created.warehouse_location}).`,
       );
       setNewPartId("");
@@ -342,27 +467,37 @@ export function InventoryPage() {
       void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "Failed to add spare part");
+      showError(err instanceof Error ? err.message : "Failed to add spare part");
     },
   });
 
   const spreadsheetMutation = useMutation({
-    mutationFn: () => {
-      if (!importFile) throw new Error("Choose a .csv or .xlsx inventory file");
-      return fieldpulseApi.importInventorySpreadsheet(importFile);
-    },
+    mutationFn: (file: File) => fieldpulseApi.importInventorySpreadsheet(file),
     onSuccess: (res) => {
-      setActionMsg(
-        `Spreadsheet import complete (${res.source}): ${res.imported_count} processed (${res.created_count} new SKUs, ${res.updated_count} restocked).`,
-      );
-      setImportFile(null);
+      setImportError(null);
+      setImportResult(res);
+      resetImportFile();
       void queryClient.invalidateQueries({ queryKey: ["inventory"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "CSV / Excel import failed");
+      setImportResult(null);
+      setImportError(err instanceof Error ? err.message : "CSV / Excel import failed");
+    },
+    onSettled: () => {
+      importInFlightRef.current = false;
     },
   });
+
+  const handleStartSpreadsheetImport = () => {
+    if (!importFile || spreadsheetMutation.isPending || importInFlightRef.current) {
+      return;
+    }
+    importInFlightRef.current = true;
+    setImportError(null);
+    setImportResult(null);
+    spreadsheetMutation.mutate(importFile);
+  };
 
   const erpSyncMutation = useMutation({
     mutationFn: () =>
@@ -380,14 +515,14 @@ export function InventoryPage() {
         ],
       }),
     onSuccess: (res) => {
-      setActionMsg(
-        `External ${res.source} sync complete: ${res.imported_count} SKU(s) updated in inventory.`,
+      showSuccess(
+        `Simulated ${res.source} batch sync complete: ${res.imported_count} SKU(s) updated in inventory.`,
       );
       void queryClient.invalidateQueries({ queryKey: ["inventory"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "ERP sync failed");
+      showError(err instanceof Error ? err.message : "ERP sync failed");
     },
   });
 
@@ -401,14 +536,14 @@ export function InventoryPage() {
         spoken_summary: voiceMessageText.trim() || `Add ${voiceQty}x ${voicePartId} in ${voiceHub}`,
       }),
     onSuccess: (proposal) => {
-      setActionMsg(
+      showSuccess(
         `Submitted voice entry ${proposal.action_id}. Requires above-designation approval before stock changes.`,
       );
       setShowVoiceEntry(false);
       void queryClient.invalidateQueries({ queryKey: ["actions"] });
     },
     onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "Failed to submit voice entry");
+      showError(err instanceof Error ? err.message : "Failed to submit voice entry");
     },
   });
 
@@ -425,17 +560,30 @@ export function InventoryPage() {
       type: StockAdjustmentType;
     }) => fieldpulseApi.adjustStock(partId, delta, reason, type),
     onSuccess: (updated) => {
-      setActionMsg(
+      showSuccess(
         `Updated ${updated.part_id} (available: ${updated.available_quantity}) and logged stock movement.`,
       );
       setEditingPart(null);
+      setPendingDirectAdjustment(null);
       void queryClient.invalidateQueries({ queryKey: ["inventory"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "Stock update failed");
+      showError(err instanceof Error ? err.message : "Stock update failed");
+      setPendingDirectAdjustment(null);
+    },
+    onSettled: () => {
+      adjustmentInFlightRef.current = false;
     },
   });
+
+  const handleConfirmDirectAdjustment = () => {
+    if (!pendingDirectAdjustment || restockMutation.isPending || adjustmentInFlightRef.current) {
+      return;
+    }
+    adjustmentInFlightRef.current = true;
+    restockMutation.mutate(pendingDirectAdjustment);
+  };
 
   const proposeAdjustmentMutation = useMutation({
     mutationFn: ({
@@ -450,14 +598,14 @@ export function InventoryPage() {
       type: StockAdjustmentType;
     }) => fieldpulseApi.requestStockAdjustmentApproval(partId, delta, reason, type),
     onSuccess: (proposal) => {
-      setActionMsg(
+      showSuccess(
         `Submitted stock adjustment ${proposal.action_id} for Operations Manager / Admin approval.`,
       );
       setEditingPart(null);
       void queryClient.invalidateQueries({ queryKey: ["actions"] });
     },
     onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "Failed to submit adjustment proposal");
+      showError(err instanceof Error ? err.message : "Failed to submit adjustment proposal");
     },
   });
 
@@ -471,27 +619,27 @@ export function InventoryPage() {
         reason: reqReason,
       }),
     onSuccess: (proposal) => {
-      setActionMsg(
+      showSuccess(
         `Created part request ${proposal.action_id}. Review and approve below to reserve stock.`,
       );
       setRequestingPart(null);
       void queryClient.invalidateQueries({ queryKey: ["actions"] });
     },
     onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "Failed to request spare part");
+      showError(err instanceof Error ? err.message : "Failed to request spare part");
     },
   });
 
   const confirmActionMutation = useMutation({
     mutationFn: (actionId: string) => fieldpulseApi.confirmAction(actionId),
     onSuccess: (res) => {
-      setActionMsg(res.message);
+      showSuccess(res.message);
       void queryClient.invalidateQueries({ queryKey: ["actions"] });
       void queryClient.invalidateQueries({ queryKey: ["inventory"] });
       void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
     },
     onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "Approval failed");
+      showError(err instanceof Error ? err.message : "Approval failed");
     },
   });
 
@@ -499,11 +647,11 @@ export function InventoryPage() {
     mutationFn: (actionId: string) =>
       fieldpulseApi.rejectAction(actionId, "Declined from Inventory Console"),
     onSuccess: (res) => {
-      setActionMsg(res.message);
+      showSuccess(res.message);
       void queryClient.invalidateQueries({ queryKey: ["actions"] });
     },
     onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "Rejection failed");
+      showError(err instanceof Error ? err.message : "Rejection failed");
     },
   });
 
@@ -517,7 +665,7 @@ export function InventoryPage() {
         assigned_hub: newMgrHub,
       }),
     onSuccess: (created) => {
-      setActionMsg(
+      showSuccess(
         `Added Inventory Manager ${created.name} (${created.technician_id} · ${created.assigned_hub}).`,
       );
       setNewMgrId("");
@@ -526,7 +674,7 @@ export function InventoryPage() {
       void queryClient.invalidateQueries({ queryKey: ["technicians"] });
     },
     onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "Failed to add manager");
+      showError(err instanceof Error ? err.message : "Failed to add manager");
     },
   });
 
@@ -548,13 +696,13 @@ export function InventoryPage() {
         is_active: isActive,
       }),
     onSuccess: (updated) => {
-      setActionMsg(
+      showSuccess(
         `Updated ${updated.name} (${updated.technician_id}) -> ${updated.role} @ ${updated.assigned_hub}.`,
       );
       void queryClient.invalidateQueries({ queryKey: ["technicians"] });
     },
     onError: (err) => {
-      setActionMsg(err instanceof Error ? err.message : "Failed to update staff account");
+      showError(err instanceof Error ? err.message : "Failed to update staff account");
     },
   });
 
@@ -593,105 +741,104 @@ export function InventoryPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header & Warehouse Filters */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold text-slate-900">
-            Spare-Part Inventory Management
-          </h2>
-          <p className="text-sm text-slate-500">
-            Role-governed regional warehouse stock, CSV/Excel &amp; ERP ingestion, voice entry
-            approvals, and transaction ledger.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          {partFilter && (
-            <button
-              type="button"
-              onClick={() => updateInventoryFilters(warehouseFilter, lowStockOnly, "")}
-              className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-100 cursor-pointer"
+      {/* Header, Provenance, Filters & Consolidated Action Bar */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <h2 className="text-2xl font-bold text-slate-900">
+              Spare-Part Inventory Management
+            </h2>
+            <p className="text-sm text-slate-500">
+              Role-governed regional warehouse stock, CSV/Excel &amp; simulated ERP batch sync,
+              voice entry approvals, and transaction ledger.
+            </p>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Baseline inventory includes seeded demonstration data. External ERP Sync is a
+              simulated batch sync (not a live SAP or Oracle integration).
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {partFilter && (
+              <button
+                type="button"
+                onClick={() => updateInventoryFilters(warehouseFilter, lowStockOnly, "")}
+                className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-100 cursor-pointer"
+              >
+                SKU: {partFilter}
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+            <select
+              aria-label="Warehouse filter"
+              value={warehouseFilter}
+              onChange={(e) => updateInventoryFilters(e.target.value, lowStockOnly)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
             >
-              SKU: {partFilter}
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-          <select
-            aria-label="Warehouse filter"
-            value={warehouseFilter}
-            onChange={(e) => updateInventoryFilters(e.target.value, lowStockOnly)}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
-          >
-            <option value="">All City Hubs ({CITY_HUBS.length})</option>
-            {CITY_HUBS.map((hub) => (
-              <option key={hub.code} value={hub.code}>
-                {hub.code} ({hub.city})
-              </option>
-            ))}
-          </select>
-          <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={lowStockOnly}
-              onChange={(e) => updateInventoryFilters(warehouseFilter, e.target.checked)}
-            />
-            Low Stock Only
-          </label>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => setShowVoiceEntry((v) => !v)}
-          >
-            <Mic className="h-3.5 w-3.5 text-indigo-600" />
-            Voice Entry Request
-          </Button>
-          {canEditStock && (
-            <Button size="sm" onClick={() => setShowIngestion((v) => !v)}>
-              <PackagePlus className="h-3.5 w-3.5" />
-              {showIngestion ? "Close Data Import" : "Add / Import Stock"}
-            </Button>
-          )}
+              <option value="">All City Hubs ({CITY_HUBS.length})</option>
+              {CITY_HUBS.map((hub) => (
+                <option key={hub.code} value={hub.code}>
+                  {hub.code} ({hub.city})
+                </option>
+              ))}
+            </select>
+            <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={lowStockOnly}
+                onChange={(e) => updateInventoryFilters(warehouseFilter, e.target.checked)}
+              />
+              Low Stock Only
+            </label>
+          </div>
         </div>
-      </div>
 
-      {/* Top Quick Action Menu Bar (Import / Export / Voice / Manual / ERP) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-xs">
-        <span className="text-xs font-semibold text-slate-600">
-          Inventory Actions Menu:
-        </span>
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Single Consolidated Action Bar inside Spare-Part Inventory Management */}
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-xs">
           {canEditStock && (
             <>
               <Button
                 size="sm"
-                variant="ghost"
+                variant={showIngestion && ingestMethod === "manual" ? "primary" : "secondary"}
                 onClick={() => {
-                  setShowIngestion(true);
-                  setIngestMethod("manual");
+                  if (showIngestion && ingestMethod === "manual") {
+                    setShowIngestion(false);
+                  } else {
+                    setIngestMethod("manual");
+                    setShowIngestion(true);
+                  }
                 }}
               >
-                <PlusCircle className="h-3.5 w-3.5 text-emerald-600" />
+                <PlusCircle className="h-3.5 w-3.5" />
                 Manual Entry
               </Button>
               <Button
                 size="sm"
-                variant="ghost"
+                variant={showIngestion && ingestMethod === "csv_excel" ? "primary" : "secondary"}
                 onClick={() => {
-                  setShowIngestion(true);
-                  setIngestMethod("csv_excel");
+                  if (showIngestion && ingestMethod === "csv_excel") {
+                    setShowIngestion(false);
+                  } else {
+                    setIngestMethod("csv_excel");
+                    setShowIngestion(true);
+                  }
                 }}
               >
-                <FileSpreadsheet className="h-3.5 w-3.5 text-blue-600" />
+                <FileSpreadsheet className="h-3.5 w-3.5" />
                 Import CSV / Excel
               </Button>
               <Button
                 size="sm"
-                variant="ghost"
+                variant={showIngestion && ingestMethod === "erp" ? "primary" : "secondary"}
                 onClick={() => {
-                  setShowIngestion(true);
-                  setIngestMethod("erp");
+                  if (showIngestion && ingestMethod === "erp") {
+                    setShowIngestion(false);
+                  } else {
+                    setIngestMethod("erp");
+                    setShowIngestion(true);
+                  }
                 }}
               >
-                <Link2 className="h-3.5 w-3.5 text-violet-600" />
+                <Link2 className="h-3.5 w-3.5" />
                 ERP Sync
               </Button>
             </>
@@ -702,10 +849,10 @@ export function InventoryPage() {
           </Button>
           <Button
             size="sm"
-            variant="ghost"
+            variant={showVoiceEntry ? "primary" : "ghost"}
             onClick={() => setShowVoiceEntry((v) => !v)}
           >
-            <Mic className="h-3.5 w-3.5 text-indigo-600" />
+            <Mic className="h-3.5 w-3.5" />
             Voice Product Entry
           </Button>
           <Button
@@ -746,13 +893,28 @@ export function InventoryPage() {
         )}
       </Card>
 
-      {actionMsg && (
-        <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-900 flex items-center justify-between gap-2">
-          <span>{actionMsg}</span>
+      {actionBanner && (
+        <div
+          role={actionBanner.tone === "error" ? "alert" : "status"}
+          className={
+            actionBanner.tone === "error"
+              ? "rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-800 flex items-center justify-between gap-2"
+              : "rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900 flex items-center justify-between gap-2"
+          }
+        >
+          <span className="inline-flex items-center gap-2">
+            {actionBanner.tone === "error" ? (
+              <XCircle className="h-4 w-4 shrink-0 text-rose-600" />
+            ) : (
+              <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+            )}
+            <span>{actionBanner.text}</span>
+          </span>
           <button
             type="button"
-            onClick={() => setActionMsg(null)}
-            className="text-blue-700 hover:text-blue-950 cursor-pointer"
+            aria-label="Dismiss status message"
+            onClick={() => setActionBanner(null)}
+            className="opacity-75 hover:opacity-100 cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -1124,23 +1286,129 @@ export function InventoryPage() {
           {ingestMethod === "csv_excel" && (
             <div className="space-y-3 text-xs">
               <p className="text-slate-600">
-                Upload an inventory <code>.csv</code> or Excel <code>.xlsx</code> workbook with
-                columns: <code>part_id, part_name, warehouse_location, available_quantity, minimum_stock_level</code>.
+                Upload an inventory <code>.csv</code>, <code>.xlsx</code>, or <code>.tsv</code>{" "}
+                file with columns:{" "}
+                <code>part_id, part_name, warehouse_location, available_quantity, minimum_stock_level</code>.
               </p>
-              <div className="flex flex-wrap items-center gap-3">
+
+              {importError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800"
+                >
+                  <XCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                  <span>{importError}</span>
+                </div>
+              )}
+
+              {spreadsheetMutation.isPending && (
+                <div
+                  role="status"
+                  className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800"
+                >
+                  Uploading and importing inventory records...
+                </div>
+              )}
+
+              {importResult && !spreadsheetMutation.isPending && (
+                <div
+                  role="status"
+                  className={
+                    importResult.errors.length > 0
+                      ? "rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-950 space-y-2"
+                      : "rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-900 space-y-1.5"
+                  }
+                >
+                  <div className="flex items-start gap-2">
+                    {importResult.errors.length > 0 ? (
+                      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+                    ) : (
+                      <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <p className="font-semibold">
+                        {importResult.errors.length > 0
+                          ? `Partial import complete (${importResult.source}) — ${importResult.errors.length} ${importResult.errors.length === 1 ? "row" : "rows"} rejected`
+                          : `Inventory import complete (${importResult.source})`}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge tone={importResult.errors.length > 0 ? "amber" : "emerald"}>
+                          {importResult.imported_count} imported
+                        </Badge>
+                        <Badge tone="blue">{importResult.created_count} created</Badge>
+                        <Badge tone="indigo">{importResult.updated_count} updated</Badge>
+                        {importResult.errors.length > 0 && (
+                          <Badge tone="rose">{importResult.errors.length} rejected</Badge>
+                        )}
+                      </div>
+                      {importResult.errors.length > 0 && (
+                        <ul className="list-disc pl-4 space-y-0.5 text-amber-900">
+                          {importResult.errors.map((rowErr, idx) => (
+                            <li key={`${idx}-${rowErr}`}>{rowErr}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
                 <input
+                  ref={importFileInputRef}
+                  id="inventory-spreadsheet-file-input"
                   type="file"
                   accept=".csv,.xlsx,.tsv"
-                  onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
-                  className="text-xs text-slate-700"
+                  aria-label="Choose CSV, Excel, or TSV File"
+                  onChange={handleImportFileChange}
+                  className="sr-only"
                 />
+                <label
+                  htmlFor="inventory-spreadsheet-file-input"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2.5 text-xs text-slate-700 hover:border-blue-400 hover:bg-blue-50/40 focus-within:ring-2 focus-within:ring-blue-500 transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2 font-semibold text-blue-700">
+                    <FileSpreadsheet className="h-3.5 w-3.5" />
+                    Choose CSV, Excel, or TSV File
+                  </span>
+                  <span className="text-[11px] text-slate-500">.csv, .xlsx, or .tsv</span>
+                </label>
+
+                {importFile && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+                      <span className="font-medium text-slate-800 truncate">
+                        {importFile.name}
+                      </span>
+                      <Badge tone="slate">{formatSpreadsheetSize(importFile.size)}</Badge>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      aria-label="Clear selected spreadsheet"
+                      disabled={spreadsheetMutation.isPending}
+                      onClick={handleClearImportFile}
+                      className="px-2 py-1 text-[11px]"
+                    >
+                      <X className="h-3 w-3" />
+                      Clear
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
                 <Button
                   size="sm"
                   disabled={!importFile || spreadsheetMutation.isPending}
-                  onClick={() => spreadsheetMutation.mutate()}
+                  onClick={handleStartSpreadsheetImport}
                 >
                   <Upload className="h-3.5 w-3.5" />
-                  {spreadsheetMutation.isPending ? "Importing..." : "Upload & Import Sheet"}
+                  {spreadsheetMutation.isPending
+                    ? "Uploading & Importing..."
+                    : "Upload & Import Sheet"}
                 </Button>
                 <Button size="sm" variant="secondary" onClick={downloadCsvTemplate}>
                   <Download className="h-3.5 w-3.5" />
@@ -1153,7 +1421,8 @@ export function InventoryPage() {
           {ingestMethod === "erp" && (
             <div className="space-y-3 text-xs">
               <p className="text-slate-600">
-                Synchronize incoming deliveries directly from an external ERP / WMS warehouse feed.
+                Simulated batch sync — queues a sample ERP/WMS delivery payload against the local
+                backend (not a live SAP or Oracle connection).
               </p>
               <div className="grid grid-cols-1 md:grid-cols-5 gap-2.5">
                 <select
@@ -1481,8 +1750,9 @@ export function InventoryPage() {
               size="sm"
               disabled={!adjReason.trim() || adjDelta === 0 || restockMutation.isPending}
               onClick={() =>
-                restockMutation.mutate({
+                setPendingDirectAdjustment({
                   partId: editingPart.part_id,
+                  warehouse: editingPart.warehouse_location,
                   delta: adjDelta,
                   reason: adjReason,
                   type: adjType,
@@ -1649,110 +1919,194 @@ export function InventoryPage() {
       )}
 
       {/* Inventory Table */}
-      <Card className="p-5 overflow-x-auto">
-        <table className="w-full text-left text-xs">
-          <thead>
-            <tr className="border-b border-slate-200 text-slate-500">
-              <th className="py-2 pr-3">Part ID</th>
-              <th className="py-2 pr-3">Component</th>
-              <th className="py-2 pr-3">Compatibility</th>
-              <th className="py-2 pr-3">Hub</th>
-              <th className="py-2 pr-3">Available</th>
-              <th className="py-2 pr-3">Reserved</th>
-              <th className="py-2 pr-3">Status</th>
-              <th className="py-2 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {items.map((item) => (
-              <tr
-                key={item.part_id}
-                className={item.is_low_stock ? "bg-amber-50/70" : undefined}
+      <Card className="p-5 space-y-4 overflow-x-auto">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
+            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              aria-label="Search inventory"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search part ID, name, or description..."
+              className="w-full rounded-lg border border-slate-300 bg-white pl-8 pr-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+            />
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <label htmlFor="inventory-sort-select" className="text-slate-500 font-medium">
+              Sort:
+            </label>
+            <select
+              id="inventory-sort-select"
+              aria-label="Sort inventory"
+              value={sortBy}
+              onChange={(e) =>
+                setSortBy(
+                  e.target.value as
+                    | "part_id"
+                    | "available_asc"
+                    | "available_desc"
+                    | "reserved_desc"
+                    | "low_stock",
+                )
+              }
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+            >
+              <option value="part_id">Part ID (A–Z)</option>
+              <option value="available_desc">Available (High–Low)</option>
+              <option value="available_asc">Available (Low–High)</option>
+              <option value="reserved_desc">Reserved (High–Low)</option>
+              <option value="low_stock">Low Stock First</option>
+            </select>
+          </div>
+        </div>
+
+        {itemsLoading ? (
+          <p className="text-xs text-slate-500 py-6 text-center">
+            Loading spare-part inventory...
+          </p>
+        ) : itemsIsError ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+          >
+            <span>
+              Unable to load inventory:{" "}
+              {itemsError instanceof Error ? itemsError.message : "Request failed"}
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={itemsFetching}
+              onClick={() => void refetchItems()}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${itemsFetching ? "animate-spin" : ""}`} />
+              {itemsFetching ? "Retrying..." : "Retry"}
+            </Button>
+          </div>
+        ) : items.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 space-y-2">
+            <p>No spare parts match your current search or filters.</p>
+            {(searchQuery || warehouseFilter || lowStockOnly || partFilter) && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  setSearchQuery("");
+                  updateInventoryFilters("", false, "");
+                }}
               >
-                <td className="py-3 pr-3 font-mono font-bold text-slate-900">
-                  {item.part_id}
-                </td>
-                <td className="py-3 pr-3">
-                  <p className="font-semibold text-slate-800">{item.part_name}</p>
-                  <p className="text-[11px] text-slate-500 max-w-xs truncate">
-                    {item.part_description}
-                  </p>
-                </td>
-                <td className="py-3 pr-3 max-w-[200px] text-slate-600">
-                  {item.hardware_compatibility.join(", ")}
-                </td>
-                <td className="py-3 pr-3 font-semibold">
-                  {item.warehouse_location} · {getHubCityName(item.warehouse_location)}
-                </td>
-                <td className="py-3 pr-3 font-mono font-bold text-blue-700">
-                  {item.available_quantity}
-                </td>
-                <td className="py-3 pr-3 font-mono text-amber-700">
-                  {item.reserved_quantity}
-                </td>
-                <td className="py-3 pr-3">
-                  {item.is_low_stock ? (
-                    <Badge tone="amber">
-                      <AlertTriangle className="h-3 w-3" />
-                      Low Stock Warning
-                    </Badge>
-                  ) : (
-                    <Badge tone="emerald">
-                      <CheckCircle2 className="h-3 w-3" />
-                      Healthy
-                    </Badge>
-                  )}
-                </td>
-                <td className="py-3 text-right space-x-2 whitespace-nowrap">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={item.available_quantity < 1}
-                    onClick={() => {
-                      setRequestingPart(item);
-                      setReqQuantity(1);
-                    }}
-                  >
-                    <Package className="h-3.5 w-3.5" />
-                    Request Part
-                  </Button>
-                  {canEditStock && (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          setEditingPart(item);
-                          setAdjType("delivery");
-                          setAdjDelta(2);
-                          setAdjReason("Incoming delivery logged");
-                        }}
-                      >
-                        <Truck className="h-3.5 w-3.5" />
-                        Edit Stock
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() =>
-                          restockMutation.mutate({
-                            partId: item.part_id,
-                            delta: 2,
-                            reason: "Warehouse replenishment (+2)",
-                            type: "delivery",
-                          })
-                        }
-                      >
-                        <PlusCircle className="h-3.5 w-3.5" />
-                        +2
-                      </Button>
-                    </>
-                  )}
-                </td>
+                Clear Search &amp; Filters
+              </Button>
+            )}
+          </div>
+        ) : (
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 text-slate-500">
+                <th className="py-2 pr-3">Part ID</th>
+                <th className="py-2 pr-3">Component</th>
+                <th className="py-2 pr-3">Compatibility</th>
+                <th className="py-2 pr-3">Hub</th>
+                <th className="py-2 pr-3">Available</th>
+                <th className="py-2 pr-3">Reserved</th>
+                <th className="py-2 pr-3">Status</th>
+                <th className="py-2 text-right">Actions</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {items.map((item) => (
+                <tr
+                  key={item.part_id}
+                  className={item.is_low_stock ? "bg-amber-50/70" : undefined}
+                >
+                  <td className="py-3 pr-3 font-mono font-bold text-slate-900">
+                    {item.part_id}
+                  </td>
+                  <td className="py-3 pr-3">
+                    <p className="font-semibold text-slate-800">{item.part_name}</p>
+                    <p className="text-[11px] text-slate-500 max-w-xs truncate">
+                      {item.part_description}
+                    </p>
+                  </td>
+                  <td className="py-3 pr-3 max-w-[200px] text-slate-600">
+                    {item.hardware_compatibility.join(", ")}
+                  </td>
+                  <td className="py-3 pr-3 font-semibold">
+                    {item.warehouse_location} · {getHubCityName(item.warehouse_location)}
+                  </td>
+                  <td className="py-3 pr-3 font-mono font-bold text-blue-700">
+                    {item.available_quantity}
+                  </td>
+                  <td className="py-3 pr-3 font-mono text-amber-700">
+                    {item.reserved_quantity}
+                  </td>
+                  <td className="py-3 pr-3">
+                    {item.is_low_stock ? (
+                      <Badge tone="amber">
+                        <AlertTriangle className="h-3 w-3" />
+                        Low Stock Warning
+                      </Badge>
+                    ) : (
+                      <Badge tone="emerald">
+                        <CheckCircle2 className="h-3 w-3" />
+                        Healthy
+                      </Badge>
+                    )}
+                  </td>
+                  <td className="py-3 text-right space-x-2 whitespace-nowrap">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={item.available_quantity < 1}
+                      onClick={() => {
+                        setRequestingPart(item);
+                        setReqQuantity(1);
+                      }}
+                    >
+                      <Package className="h-3.5 w-3.5" />
+                      Request Part
+                    </Button>
+                    {canEditStock && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            setEditingPart(item);
+                            setAdjType("delivery");
+                            setAdjDelta(2);
+                            setAdjReason("Incoming delivery logged");
+                          }}
+                        >
+                          <Truck className="h-3.5 w-3.5" />
+                          Edit Stock
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={restockMutation.isPending}
+                          onClick={() =>
+                            setPendingDirectAdjustment({
+                              partId: item.part_id,
+                              warehouse: item.warehouse_location,
+                              delta: 2,
+                              reason: "Warehouse replenishment (+2)",
+                              type: "delivery",
+                            })
+                          }
+                        >
+                          <PlusCircle className="h-3.5 w-3.5" />
+                          +2
+                        </Button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </Card>
 
       {/* Operations Manager / Inventory Manager: Cross-Warehouse & Inventory Report */}
@@ -1934,41 +2288,160 @@ export function InventoryPage() {
       )}
 
       {/* Stock Movement History */}
-      <Card className="p-5">
-        <h3 className="text-sm font-bold text-slate-900 mb-3">
+      <Card className="p-5 space-y-3">
+        <h3 className="text-sm font-bold text-slate-900">
           Stock Movement History
         </h3>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-200 text-slate-500">
-                <th className="py-2 pr-3">TX ID</th>
-                <th className="py-2 pr-3">Part ID</th>
-                <th className="py-2 pr-3">Warehouse</th>
-                <th className="py-2 pr-3">Delta Avail</th>
-                <th className="py-2 pr-3">Delta Reserved</th>
-                <th className="py-2 pr-3">Reason</th>
-                <th className="py-2 pr-3">Reference</th>
-                <th className="py-2">By</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {transactions.map((tx) => (
-                <tr key={tx.transaction_id}>
-                  <td className="py-2 pr-3 font-mono">{tx.transaction_id}</td>
-                  <td className="py-2 pr-3 font-semibold">{tx.part_id}</td>
-                  <td className="py-2 pr-3 font-semibold">{tx.warehouse_location}</td>
-                  <td className="py-2 pr-3 font-mono">{tx.delta_available}</td>
-                  <td className="py-2 pr-3 font-mono">{tx.delta_reserved}</td>
-                  <td className="py-2 pr-3">{tx.reason}</td>
-                  <td className="py-2 pr-3 font-mono">{tx.reference_id}</td>
-                  <td className="py-2">{tx.performed_by}</td>
+        {txLoading ? (
+          <p className="text-xs text-slate-500 py-4">Loading stock movement history...</p>
+        ) : txIsError ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+          >
+            <span>
+              Unable to load stock movement history:{" "}
+              {txError instanceof Error ? txError.message : "Request failed"}
+            </span>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={txFetching}
+              onClick={() => void refetchTx()}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${txFetching ? "animate-spin" : ""}`} />
+              {txFetching ? "Retrying..." : "Retry"}
+            </Button>
+          </div>
+        ) : transactions.length === 0 ? (
+          <p className="text-xs text-slate-500 py-4">
+            No stock movements recorded yet.
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-slate-500">
+                  <th className="py-2 pr-3">TX ID</th>
+                  <th className="py-2 pr-3">Timestamp</th>
+                  <th className="py-2 pr-3">Part ID</th>
+                  <th className="py-2 pr-3">Warehouse</th>
+                  <th className="py-2 pr-3">Delta Avail</th>
+                  <th className="py-2 pr-3">Delta Reserved</th>
+                  <th className="py-2 pr-3">Source</th>
+                  <th className="py-2 pr-3">Reason</th>
+                  <th className="py-2 pr-3">Reference</th>
+                  <th className="py-2">By</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {transactions.map((tx) => {
+                  const sourceMeta = deriveTxSource(tx.reason, tx.reference_id);
+                  return (
+                    <tr key={tx.transaction_id}>
+                      <td className="py-2 pr-3 font-mono">{tx.transaction_id}</td>
+                      <td className="py-2 pr-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                        {tx.created_at ? new Date(tx.created_at).toLocaleString() : "—"}
+                      </td>
+                      <td className="py-2 pr-3 font-semibold">{tx.part_id}</td>
+                      <td className="py-2 pr-3 font-semibold">{tx.warehouse_location}</td>
+                      <td className="py-2 pr-3 font-mono">{tx.delta_available}</td>
+                      <td className="py-2 pr-3 font-mono">{tx.delta_reserved}</td>
+                      <td className="py-2 pr-3">
+                        {sourceMeta ? (
+                          <Badge tone={sourceMeta.tone}>{sourceMeta.label}</Badge>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="py-2 pr-3">{tx.reason}</td>
+                      <td className="py-2 pr-3 font-mono">{tx.reference_id}</td>
+                      <td className="py-2">{tx.performed_by}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
+
+      {pendingDirectAdjustment && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-stock-adj-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+        >
+          <Card className="w-full max-w-md p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="confirm-stock-adj-title" className="text-base font-bold text-slate-900">
+                  Confirm Direct Stock Adjustment
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  This confirms your immediate stock edit (not an Operations Manager or Admin
+                  approval workflow).
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close stock adjustment confirmation"
+                disabled={restockMutation.isPending}
+                onClick={() => setPendingDirectAdjustment(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+              <p>
+                <span className="text-slate-500">Part ID:</span>{" "}
+                <strong className="font-mono text-slate-900">
+                  {pendingDirectAdjustment.partId}
+                </strong>
+              </p>
+              <p>
+                <span className="text-slate-500">Warehouse:</span>{" "}
+                <strong className="text-slate-900">{pendingDirectAdjustment.warehouse}</strong>
+              </p>
+              <p>
+                <span className="text-slate-500">Quantity Change:</span>{" "}
+                <strong className="font-mono text-blue-700">
+                  {pendingDirectAdjustment.delta > 0
+                    ? `+${pendingDirectAdjustment.delta}`
+                    : pendingDirectAdjustment.delta}
+                </strong>
+              </p>
+              <p>
+                <span className="text-slate-500">Reason:</span>{" "}
+                <span className="text-slate-700">{pendingDirectAdjustment.reason}</span>
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={restockMutation.isPending}
+                onClick={() => setPendingDirectAdjustment(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={restockMutation.isPending}
+                onClick={handleConfirmDirectAdjustment}
+              >
+                {restockMutation.isPending ? "Applying..." : "Confirm Stock Update"}
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
     </div>
   );
 }

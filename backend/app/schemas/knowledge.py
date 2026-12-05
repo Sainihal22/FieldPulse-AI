@@ -36,6 +36,18 @@ class KnowledgeDocumentResponse(BaseModel):
     created_at: str
 
 
+class KnowledgeDocumentDeleteResponse(BaseModel):
+    """Result of an Admin-authorized Knowledge Base document deletion."""
+
+    status: str
+    document_id: str
+    title: str
+    category: DocumentCategory
+    storage_cleaned: bool
+    audit_id: str
+    message: str
+
+
 class KnowledgeChunkResponse(BaseModel):
     """Page-level chunk with relevance score and citation metadata."""
 

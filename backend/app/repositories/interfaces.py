@@ -1,6 +1,23 @@
 """Abstract repository protocol shared by SQLite (Stage 1) and Firestore (Stage 2)."""
 
+import re
+from collections.abc import Callable, Iterable
 from typing import Any, Protocol
+
+
+def compute_next_document_id(
+    existing_ids: Iterable[str],
+    prefix: str,
+    initial_number: int,
+) -> str:
+    """Compute the next sequential document ID (`<PREFIX>-<N>`) for an exact prefix."""
+    pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)$")
+    max_num = initial_number
+    for doc_id in existing_ids:
+        match = pattern.match(doc_id)
+        if match:
+            max_num = max(max_num, int(match.group(1)))
+    return f"{prefix}-{max_num + 1}"
 
 
 class FieldPulseRepository(Protocol):
@@ -75,6 +92,16 @@ class FieldPulseRepository(Protocol):
     async def upsert_knowledge_document(
         self, doc: dict[str, Any], chunks: list[dict[str, Any]]
     ) -> None: ...
+    async def create_knowledge_document(
+        self, doc: dict[str, Any], chunks: list[dict[str, Any]]
+    ) -> None: ...
+    async def create_knowledge_document_sequential(
+        self,
+        prefix: str,
+        initial_number: int,
+        build_bundle: Callable[[str], tuple[dict[str, Any], list[dict[str, Any]]]],
+    ) -> dict[str, Any]: ...
+    async def delete_knowledge_document(self, document_id: str) -> None: ...
 
     # Voice Sessions & Messages
     async def upsert_voice_session(self, record: dict[str, Any]) -> None: ...

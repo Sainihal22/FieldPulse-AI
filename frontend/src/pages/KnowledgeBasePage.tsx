@@ -1,12 +1,23 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, FileText, Search, Upload } from "lucide-react";
-import { useState } from "react";
+import { AlertCircle, BookOpen, CheckCircle2, FileText, Search, Trash2, Upload, X } from "lucide-react";
+import { type ChangeEvent, useRef, useState } from "react";
 import { Badge, Button, Card } from "@/components/ui";
 import { fieldpulseApi } from "@/services/fieldpulseApi";
+import { useAuthStore } from "@/store/authStore";
 import type {
+  KnowledgeDocument,
   KnowledgeDocumentCategory,
+  KnowledgeDocumentDeleteResponse,
   KnowledgeSearchResponse,
 } from "@/types/api";
+
+const MAX_PDF_BYTES = 25 * 1024 * 1024;
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 const CATEGORY_META: Record<
   KnowledgeDocumentCategory,
@@ -35,15 +46,21 @@ const EIGHT_CATEGORY_OPTIONS: Array<{ value: KnowledgeDocumentCategory; label: s
   { value: "warranty_agreement", label: "6. Warranty & Service Agreements" },
   { value: "network_diagram", label: "7. Network & Infrastructure Diagrams" },
   { value: "troubleshooting_faq", label: "8. Troubleshooting Guides & FAQs" },
-  { value: "sop", label: "Standard Operating Procedure (SOP)" },
-  { value: "hardware_manual", label: "Hardware Maintenance Manual" },
-  { value: "network_doc", label: "Server & Network Documentation" },
-  { value: "rca", label: "Historical RCA Report" },
+  { value: "sop", label: "9. Standard Operating Procedure (SOP)" },
+  { value: "hardware_manual", label: "10. Hardware Maintenance Manual" },
+  { value: "network_doc", label: "11. Server & Network Documentation" },
+  { value: "rca", label: "12. Historical RCA Report" },
 ];
 
 export function KnowledgeBasePage() {
   const queryClient = useQueryClient();
+  const technician = useAuthStore((s) => s.technician);
+  const isAdmin = technician?.role === "admin";
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  const [pendingDeleteDoc, setPendingDeleteDoc] = useState<KnowledgeDocument | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteSuccess, setDeleteSuccess] = useState<KnowledgeDocumentDeleteResponse | null>(null);
+  const deleteInFlightRef = useRef(false);
   const [categoryFilter, setCategoryFilter] = useState<"all" | KnowledgeDocumentCategory>("all");
   const [searchQuery, setSearchQuery] = useState("Rack 6 pe amber blink ho raha hai, SOP check karo");
   const [searchResult, setSearchResult] = useState<KnowledgeSearchResponse | null>(null);
@@ -53,6 +70,52 @@ export function KnowledgeBasePage() {
     useState<KnowledgeDocumentCategory>("technical_manual");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadSuccess, setUploadSuccess] = useState<{
+    documentId: string;
+    title: string;
+    totalPages: number;
+  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const uploadInFlightRef = useRef(false);
+
+  const resetFileInput = () => {
+    setUploadFile(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    setUploadError(null);
+    setUploadSuccess(null);
+    const file = e.target.files?.[0] ?? null;
+    if (!file) {
+      resetFileInput();
+      return;
+    }
+    if (!file.name.toLowerCase().endsWith(".pdf")) {
+      setUploadError("Only .pdf enterprise documents are supported.");
+      resetFileInput();
+      return;
+    }
+    if (file.size === 0) {
+      setUploadError("Selected PDF file is empty (0 bytes). Choose a valid PDF.");
+      resetFileInput();
+      return;
+    }
+    if (file.size > MAX_PDF_BYTES) {
+      setUploadError("Selected PDF exceeds the 25 MB upload limit.");
+      resetFileInput();
+      return;
+    }
+    setUploadFile(file);
+  };
+
+  const handleClearFile = () => {
+    resetFileInput();
+    setUploadError(null);
+    setUploadSuccess(null);
+  };
 
   const { data: documents = [] } = useQuery({
     queryKey: ["knowledge", "documents"],
@@ -79,25 +142,75 @@ export function KnowledgeBasePage() {
   });
 
   const uploadMutation = useMutation({
-    mutationFn: () => {
-      if (!uploadFile) throw new Error("Choose a PDF file");
-      return fieldpulseApi.uploadDocument(
-        uploadFile,
-        uploadTitle || uploadFile.name,
+    mutationFn: (file: File) =>
+      fieldpulseApi.uploadDocument(
+        file,
+        uploadTitle || file.name,
         uploadCategory,
-      );
-    },
+      ),
     onSuccess: (doc) => {
       setUploadError(null);
       setUploadTitle("");
-      setUploadFile(null);
+      resetFileInput();
+      setUploadSuccess({
+        documentId: doc.document_id,
+        title: doc.title,
+        totalPages: doc.total_pages,
+      });
+      if (categoryFilter !== "all" && categoryFilter !== doc.category) {
+        setCategoryFilter("all");
+      }
       setSelectedDocId(doc.document_id);
       void queryClient.invalidateQueries({ queryKey: ["knowledge", "documents"] });
     },
     onError: (err) => {
+      setUploadSuccess(null);
       setUploadError(err instanceof Error ? err.message : "Upload failed");
     },
+    onSettled: () => {
+      uploadInFlightRef.current = false;
+    },
   });
+
+  const deleteMutation = useMutation({
+    mutationFn: (documentId: string) => fieldpulseApi.deleteDocument(documentId),
+    onSuccess: (res) => {
+      setDeleteError(null);
+      setDeleteSuccess(res);
+      setPendingDeleteDoc(null);
+      if (selectedDocId === res.document_id) {
+        setSelectedDocId(null);
+      }
+      void queryClient.invalidateQueries({ queryKey: ["knowledge", "documents"] });
+    },
+    onError: (err) => {
+      setDeleteSuccess(null);
+      setDeleteError(err instanceof Error ? err.message : "Failed to delete document");
+    },
+    onSettled: () => {
+      deleteInFlightRef.current = false;
+    },
+  });
+
+  const handleConfirmDelete = () => {
+    if (!pendingDeleteDoc || deleteMutation.isPending || deleteInFlightRef.current) {
+      return;
+    }
+    deleteInFlightRef.current = true;
+    setDeleteError(null);
+    setDeleteSuccess(null);
+    deleteMutation.mutate(pendingDeleteDoc.document_id);
+  };
+
+  const handleUploadSubmit = () => {
+    if (!uploadFile || uploadMutation.isPending || uploadInFlightRef.current) {
+      return;
+    }
+    uploadInFlightRef.current = true;
+    setUploadError(null);
+    setUploadSuccess(null);
+    uploadMutation.mutate(uploadFile);
+  };
 
   return (
     <div className="space-y-6">
@@ -182,9 +295,46 @@ export function KnowledgeBasePage() {
               Upload Enterprise Document PDF
             </h3>
             {uploadError && (
-              <p className="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded p-2">
-                {uploadError}
-              </p>
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{uploadError}</span>
+              </div>
+            )}
+            {uploadMutation.isPending && (
+              <div
+                role="status"
+                className="rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800"
+              >
+                Uploading and indexing PDF — extracting pages for RAG search...
+              </div>
+            )}
+            {uploadSuccess && !uploadMutation.isPending && (
+              <div
+                role="status"
+                className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-xs text-emerald-900 space-y-1.5"
+              >
+                <div className="flex items-start gap-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-semibold text-emerald-950 truncate">
+                      {uploadSuccess.title}
+                    </p>
+                    <p className="text-emerald-800">
+                      Successfully uploaded and indexed — Ready for RAG search
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge tone="emerald">
+                        {uploadSuccess.totalPages}{" "}
+                        {uploadSuccess.totalPages === 1 ? "page" : "pages"}
+                      </Badge>
+                      <Badge tone="slate">{uploadSuccess.documentId}</Badge>
+                    </div>
+                  </div>
+                </div>
+              </div>
             )}
             <input
               value={uploadTitle}
@@ -204,19 +354,58 @@ export function KnowledgeBasePage() {
                 </option>
               ))}
             </select>
-            <input
-              type="file"
-              accept=".pdf,application/pdf"
-              onChange={(e) => setUploadFile(e.target.files?.[0] ?? null)}
-              className="w-full text-xs text-slate-600"
-            />
+            <div className="space-y-2">
+              <input
+                ref={fileInputRef}
+                id="kb-pdf-file-input"
+                type="file"
+                accept=".pdf,application/pdf"
+                aria-label="Choose PDF File"
+                onChange={handleFileChange}
+                className="sr-only"
+              />
+              <label
+                htmlFor="kb-pdf-file-input"
+                className="flex items-center justify-between gap-2 rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-2.5 text-xs text-slate-700 hover:border-blue-400 hover:bg-blue-50/40 focus-within:ring-2 focus-within:ring-blue-500 transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 font-semibold text-blue-700">
+                  <Upload className="h-3.5 w-3.5" />
+                  Choose PDF File
+                </span>
+                <span className="text-[11px] text-slate-500">PDF up to 25 MB</span>
+              </label>
+
+              {uploadFile && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <FileText className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+                    <span className="font-medium text-slate-800 truncate">
+                      {uploadFile.name}
+                    </span>
+                    <Badge tone="slate">{formatFileSize(uploadFile.size)}</Badge>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    aria-label="Clear selected PDF"
+                    disabled={uploadMutation.isPending}
+                    onClick={handleClearFile}
+                    className="px-2 py-1 text-[11px]"
+                  >
+                    <X className="h-3 w-3" />
+                    Clear
+                  </Button>
+                </div>
+              )}
+            </div>
             <Button
               size="sm"
               className="w-full"
               disabled={!uploadFile || uploadMutation.isPending}
-              onClick={() => uploadMutation.mutate()}
+              onClick={handleUploadSubmit}
             >
-              {uploadMutation.isPending ? "Indexing PDF..." : "Upload & Index PDF"}
+              {uploadMutation.isPending ? "Uploading and indexing PDF..." : "Upload & Index PDF"}
             </Button>
           </Card>
 
@@ -224,6 +413,24 @@ export function KnowledgeBasePage() {
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
               Indexed Documents ({filteredDocuments.length})
             </h3>
+            {deleteError && !pendingDeleteDoc && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{deleteError}</span>
+              </div>
+            )}
+            {deleteSuccess && (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900"
+              >
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600" />
+                <span>{deleteSuccess.message}</span>
+              </div>
+            )}
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
@@ -259,27 +466,47 @@ export function KnowledgeBasePage() {
               {filteredDocuments.map((doc) => {
                 const catMeta = CATEGORY_META[doc.category] ?? { label: doc.category, tone: "slate" };
                 return (
-                  <button
-                    key={doc.document_id}
-                    onClick={() => setSelectedDocId(doc.document_id)}
-                    className={`w-full text-left rounded-lg border p-3 text-xs transition-colors cursor-pointer ${
-                      selectedDocId === doc.document_id
-                        ? "border-blue-500 bg-blue-50"
-                        : "border-slate-200 hover:bg-slate-50"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                        <FileText className="h-3.5 w-3.5 text-blue-600" />
-                        {doc.document_id}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <Badge tone={catMeta.tone}>{catMeta.label}</Badge>
-                        <Badge tone="slate">{doc.total_pages}p</Badge>
+                  <div key={doc.document_id} className="flex items-stretch gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDocId(doc.document_id)}
+                      className={`flex-1 min-w-0 text-left rounded-lg border p-3 text-xs transition-colors cursor-pointer ${
+                        selectedDocId === doc.document_id
+                          ? "border-blue-500 bg-blue-50"
+                          : "border-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                          <FileText className="h-3.5 w-3.5 text-blue-600" />
+                          {doc.document_id}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <Badge tone={catMeta.tone}>{catMeta.label}</Badge>
+                          <Badge tone="slate">{doc.total_pages}p</Badge>
+                        </div>
                       </div>
-                    </div>
-                    <p className="text-slate-600 mt-1 truncate">{doc.title}</p>
-                  </button>
+                      <p className="text-slate-600 mt-1 truncate">{doc.title}</p>
+                    </button>
+                    {isAdmin && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Delete ${doc.document_id}`}
+                        title={`Delete ${doc.document_id}`}
+                        disabled={deleteMutation.isPending}
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeleteSuccess(null);
+                          setPendingDeleteDoc(doc);
+                        }}
+                        className="px-2 text-rose-600 hover:bg-rose-50 hover:text-rose-700 shrink-0"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -319,6 +546,87 @@ export function KnowledgeBasePage() {
           )}
         </Card>
       </div>
+
+      {isAdmin && pendingDeleteDoc && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-doc-dialog-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
+        >
+          <Card className="w-full max-w-md p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3
+                  id="delete-doc-dialog-title"
+                  className="text-base font-bold text-slate-900"
+                >
+                  Confirm Document Deletion
+                </h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  This removes the document, its indexed RAG chunks, and its uploaded PDF file.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close delete confirmation"
+                disabled={deleteMutation.isPending}
+                onClick={() => {
+                  setDeleteError(null);
+                  setPendingDeleteDoc(null);
+                }}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+              <p className="font-semibold text-slate-900">{pendingDeleteDoc.title}</p>
+              <p className="font-mono text-slate-600">ID: {pendingDeleteDoc.document_id}</p>
+              {pendingDeleteDoc.is_demo_seeded && (
+                <p className="text-amber-700 pt-1">
+                  Note: Seeded demo documents are protected by the backend and cannot be deleted.
+                </p>
+              )}
+            </div>
+
+            {deleteError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                <span>{deleteError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={deleteMutation.isPending}
+                onClick={() => {
+                  setDeleteError(null);
+                  setPendingDeleteDoc(null);
+                }}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="danger"
+                disabled={deleteMutation.isPending}
+                onClick={handleConfirmDelete}
+              >
+                {deleteMutation.isPending ? "Deleting..." : "Confirm Delete"}
+              </Button>
+            </div>
+          </Card>
+        </div>
+      )}
     </div>
   );
 }
