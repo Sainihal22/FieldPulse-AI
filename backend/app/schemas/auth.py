@@ -4,7 +4,34 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-TechnicianRole = Literal["technician", "lead_engineer", "admin"]
+TechnicianRole = Literal[
+    "technician",
+    "inventory_manager",
+    "operations_manager",
+    "lead_engineer",
+    "admin",
+]
+
+
+class TechnicianCreateRequest(BaseModel):
+    """Admin/Operations Manager payload to add an inventory manager or field staff profile."""
+
+    technician_id: str = Field(..., min_length=3, max_length=32)
+    name: str = Field(..., min_length=2, max_length=120)
+    email: str = Field(..., min_length=5, max_length=160)
+    password: str = Field(default="fieldpulse-demo", min_length=4, max_length=128)
+    role: TechnicianRole = "inventory_manager"
+    assigned_hub: str = Field(default="HYD", min_length=2, max_length=16)
+    preferred_languages: list[str] = Field(default_factory=lambda: ["English", "Hinglish"])
+
+
+class TechnicianUpdateRequest(BaseModel):
+    """Operations Manager/Admin update payload for staff role, hub, or active state."""
+
+    name: str | None = Field(default=None, min_length=2, max_length=120)
+    role: TechnicianRole | None = None
+    assigned_hub: str | None = Field(default=None, min_length=2, max_length=16)
+    is_active: bool | None = None
 
 
 class TechnicianProfile(BaseModel):

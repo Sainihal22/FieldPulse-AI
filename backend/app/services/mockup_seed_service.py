@@ -1,7 +1,7 @@
 """Populate additional realistic multi-city hackathon mockup records."""
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from app.core.config import Settings, get_settings
 from app.core.security import hash_password
@@ -57,6 +57,30 @@ async def populate_mockup_data(
             "role": "technician",
             "assigned_hub": "CCU",
             "preferred_languages": ["Bengali", "Hinglish", "English"],
+        },
+        {
+            "technician_id": "INV-201",
+            "name": "Meera Nair",
+            "email": "meera.inv@fieldpulse.ai",
+            "role": "inventory_manager",
+            "assigned_hub": "HYD",
+            "preferred_languages": ["English", "Hinglish"],
+        },
+        {
+            "technician_id": "INV-202",
+            "name": "Suresh Kulkarni",
+            "email": "suresh.inv@fieldpulse.ai",
+            "role": "inventory_manager",
+            "assigned_hub": "BOM",
+            "preferred_languages": ["English", "Hinglish"],
+        },
+        {
+            "technician_id": "OPS-301",
+            "name": "Vikram Sethi",
+            "email": "vikram.ops@fieldpulse.ai",
+            "role": "operations_manager",
+            "assigned_hub": "HYD",
+            "preferred_languages": ["English", "Hinglish"],
         },
     ]
     for tech in extra_technicians:
@@ -635,6 +659,20 @@ async def populate_mockup_data(
             work_order_latency_ms=item["wo_ms"],
             total_latency_ms=total_ms,
         )
+        age_offset_h = (
+            10
+            if item["work_order_id"] == "WO-9852"
+            else 8
+            if item["work_order_id"] == "WO-9853"
+            else 3
+            if item["work_order_id"] in {"WO-9855", "WO-9858"}
+            else 0
+        )
+        wo_created = (
+            (datetime.now(UTC) - timedelta(hours=age_offset_h)).isoformat()
+            if age_offset_h > 0
+            else now
+        )
         await repo.create_work_order_atomic(
             {
                 "work_order_id": item["work_order_id"],
@@ -649,8 +687,8 @@ async def populate_mockup_data(
                 "quantity": item["quantity"],
                 "warehouse": item["warehouse"],
                 "status": item["status"],
-                "created_at": now,
-                "confirmation_timestamp": now,
+                "created_at": wo_created,
+                "confirmation_timestamp": wo_created,
                 "audit_reference": audit_ev.audit_id,
                 "idempotency_key": (
                     f"mock-{item['work_order_id'].lower()}-"

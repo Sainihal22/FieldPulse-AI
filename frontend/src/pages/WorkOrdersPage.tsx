@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, ClipboardList, Plus } from "lucide-react";
+import { BellRing, CheckCircle2, ClipboardList, Plus } from "lucide-react";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { useSearchParams } from "react-router-dom";
@@ -61,10 +61,13 @@ export function WorkOrdersPage() {
     setSearchParams(next, { replace: true });
   }
 
-  const { data: pendingActions = [] } = useQuery({
+  const { data: rawPendingActions = [] } = useQuery({
     queryKey: ["actions", "PENDING"],
     queryFn: () => fieldpulseApi.listPendingActions("PENDING"),
   });
+  const pendingActions = (Array.isArray(rawPendingActions) ? rawPendingActions : []).filter(
+    (act) => act.action_type !== "stock_adjustment" && act.action_type !== "inventory_entry",
+  );
 
   const {
     register,
@@ -108,6 +111,18 @@ export function WorkOrdersPage() {
     },
   });
 
+  const escalateMutation = useMutation({
+    mutationFn: (id: string) => fieldpulseApi.escalateWorkOrder(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["work-orders"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+  });
+
+  const escalatedOrders = workOrders.filter(
+    (wo) => wo.escalation_level && wo.escalation_level !== "none",
+  );
+
   const confirmPendingMutation = useMutation({
     mutationFn: (actionId: string) => fieldpulseApi.confirmAction(actionId),
     onSuccess: () => {
@@ -150,6 +165,37 @@ export function WorkOrdersPage() {
           </Button>
         </div>
       </div>
+
+      {/* Stage SLA Escalation & Admin Alerts */}
+      {escalatedOrders.length > 0 && (
+        <Card className="p-4 border-amber-300 bg-amber-50/60 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-amber-950 uppercase flex items-center gap-1.5">
+              <BellRing className="h-4 w-4 text-rose-600" />
+              Stage SLA Escalation Alerts ({escalatedOrders.length})
+            </p>
+            <Badge tone="rose">Admin Notified</Badge>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {escalatedOrders.map((wo) => (
+              <div
+                key={wo.work_order_id}
+                className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs flex items-center justify-between gap-2"
+              >
+                <div>
+                  <p className="font-bold text-slate-900">
+                    {wo.work_order_id} · {wo.rack_id} ({wo.status}, {wo.age_hours ?? 0}h)
+                  </p>
+                  <p className="text-[11px] text-slate-600">{wo.escalation_message}</p>
+                </div>
+                <Badge tone={wo.escalation_level === "critical" ? "rose" : "amber"}>
+                  {wo.escalation_level === "critical" ? "Critical" : "Warning"}
+                </Badge>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
 
       {/* Pending Confirmation Queue */}
       {(pendingActions.length > 0 || viewFilter === "pending") && (
@@ -286,21 +332,47 @@ export function WorkOrdersPage() {
                   {wo.quantity}x {wo.required_spare_part} ({wo.warehouse} · {getHubCityName(wo.warehouse)})
                 </td>
                 <td className="py-3 pr-3">{wo.technician_id}</td>
-                <td className="py-3 pr-3">
-                  <Badge
-                    tone={
-                      wo.status === "completed"
-                        ? "emerald"
-                        : wo.status === "cancelled"
-                          ? "rose"
-                          : "blue"
-                    }
-                  >
-                    {wo.status}
-                  </Badge>
+                <td className="py-3 pr-3 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge
+                      tone={
+                        wo.status === "completed"
+                          ? "emerald"
+                          : wo.status === "cancelled"
+                            ? "rose"
+                            : "blue"
+                      }
+                    >
+                      {wo.status}
+                    </Badge>
+                    {typeof wo.age_hours === "number" && wo.status !== "completed" && (
+                      <span className="text-[10px] font-mono text-slate-500">
+                        {wo.age_hours}h
+                      </span>
+                    )}
+                  </div>
+                  {wo.escalation_level && wo.escalation_level !== "none" && (
+                    <Badge tone={wo.escalation_level === "critical" ? "rose" : "amber"}>
+                      {wo.escalation_level === "critical" ? "Admin Escalated" : "SLA Warning"}
+                    </Badge>
+                  )}
                 </td>
-                <td className="py-3 text-right space-x-1.5">
+                <td className="py-3 text-right space-x-1.5 whitespace-nowrap">
                   {wo.status === "open" && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        updateStatusMutation.mutate({
+                          id: wo.work_order_id,
+                          status: "assigned",
+                        })
+                      }
+                    >
+                      Assign
+                    </Button>
+                  )}
+                  {(wo.status === "open" || wo.status === "assigned") && (
                     <Button
                       size="sm"
                       variant="secondary"
@@ -314,19 +386,30 @@ export function WorkOrdersPage() {
                       Start
                     </Button>
                   )}
-                  {(wo.status === "open" || wo.status === "in_progress") && (
-                    <Button
-                      size="sm"
-                      variant="success"
-                      onClick={() =>
-                        updateStatusMutation.mutate({
-                          id: wo.work_order_id,
-                          status: "completed",
-                        })
-                      }
-                    >
-                      Complete
-                    </Button>
+                  {(wo.status === "open" || wo.status === "assigned" || wo.status === "in_progress") && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="success"
+                        onClick={() =>
+                          updateStatusMutation.mutate({
+                            id: wo.work_order_id,
+                            status: "completed",
+                          })
+                        }
+                      >
+                        Complete
+                      </Button>
+                      {wo.escalation_level !== "critical" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => escalateMutation.mutate(wo.work_order_id)}
+                        >
+                          Escalate
+                        </Button>
+                      )}
+                    </>
                   )}
                 </td>
               </tr>

@@ -6,6 +6,7 @@ from typing import Any
 
 from app.core.config import Settings
 from app.repositories.interfaces import FieldPulseRepository
+from app.services.enterprise_documents import ENTERPRISE_EIGHT_CATEGORY_SPECS
 from app.services.seed_service import _build_pdf, _extract_pdf_chunks
 
 EXTENDED_DOCUMENT_SPECS: list[dict[str, Any]] = [
@@ -1285,6 +1286,7 @@ def _generate_category_specs() -> list[dict[str, Any]]:
 ALL_EXTENDED_DOCUMENT_SPECS: list[dict[str, Any]] = [
     *EXTENDED_DOCUMENT_SPECS,
     *_generate_category_specs(),
+    *ENTERPRISE_EIGHT_CATEGORY_SPECS,
 ]
 
 

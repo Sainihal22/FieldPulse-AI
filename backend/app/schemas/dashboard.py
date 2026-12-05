@@ -27,6 +27,9 @@ class DashboardSummaryResponse(BaseModel):
     top_used_part_units: int = 0
     top_consumed_products: list[dict[str, Any]] = Field(default_factory=list)
     demand_by_city: list[dict[str, Any]] = Field(default_factory=list)
+    escalated_work_orders_count: int = 0
+    critical_escalations_count: int = 0
+    escalations: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ActivityItem(BaseModel):

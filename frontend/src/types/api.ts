@@ -1,4 +1,11 @@
-export type TechnicianRole = "technician" | "lead_engineer" | "admin";
+export type TechnicianRole =
+  | "technician"
+  | "inventory_manager"
+  | "operations_manager"
+  | "lead_engineer"
+  | "admin";
+
+export type StockAdjustmentType = "quantity_update" | "delivery" | "discrepancy";
 
 export interface TechnicianProfile {
   technician_id: string;
@@ -87,13 +94,31 @@ export interface WorkOrder {
   confirmation_timestamp: string | null;
   audit_reference: string;
   idempotency_key: string;
+  age_hours?: number;
+  escalation_level?: "none" | "warning" | "critical";
+  escalation_message?: string | null;
+  notify_admin?: boolean;
 }
+
+export type KnowledgeDocumentCategory =
+  | "sop"
+  | "hardware_manual"
+  | "network_doc"
+  | "rca"
+  | "technical_manual"
+  | "incident_report"
+  | "maintenance_checklist"
+  | "safety_guideline"
+  | "inventory_catalogue"
+  | "warranty_agreement"
+  | "network_diagram"
+  | "troubleshooting_faq";
 
 export interface KnowledgeDocument {
   document_id: string;
   document_name: string;
   title: string;
-  category: "sop" | "hardware_manual" | "network_doc" | "rca";
+  category: KnowledgeDocumentCategory;
   mime_type: string;
   file_size_bytes: number;
   total_pages: number;
@@ -150,6 +175,33 @@ export interface PendingAction {
   expires_at: string;
   resolved_at: string | null;
   resolution_source: string | null;
+}
+
+export interface WarehouseSummary {
+  warehouse: string;
+  city: string;
+  total_skus: number;
+  available_units: number;
+  reserved_units: number;
+  low_stock_count: number;
+}
+
+export interface InventoryReport {
+  total_skus: number;
+  total_available_units: number;
+  total_reserved_units: number;
+  total_low_stock: number;
+  recent_movements_count: number;
+  warehouses: WarehouseSummary[];
+}
+
+export interface InventoryImportResult {
+  source: string;
+  imported_count: number;
+  created_count: number;
+  updated_count: number;
+  errors: string[];
+  items: InventoryItem[];
 }
 
 export interface ActionExecutionResult {
@@ -218,6 +270,19 @@ export interface CityDemandMetric {
   low_stock_parts: number;
 }
 
+export interface WorkOrderEscalation {
+  work_order_id: string;
+  rack_id: string;
+  warehouse: string;
+  city: string;
+  technician_id: string;
+  status: WorkOrderStatus;
+  age_hours: number;
+  escalation_level: "warning" | "critical";
+  escalation_message: string;
+  notify_admin: boolean;
+}
+
 export interface DashboardSummary {
   total_work_orders: number;
   open_work_orders: number;
@@ -242,6 +307,9 @@ export interface DashboardSummary {
   top_used_part_units?: number;
   top_consumed_products?: ProductConsumptionMetric[];
   demand_by_city?: CityDemandMetric[];
+  escalated_work_orders_count?: number;
+  critical_escalations_count?: number;
+  escalations?: WorkOrderEscalation[];
 }
 
 export interface DashboardActivity {

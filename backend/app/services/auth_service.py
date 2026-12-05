@@ -1,11 +1,17 @@
 """Technician authentication and role-based profile service."""
 
+from datetime import UTC, datetime
 from typing import Any
 
-from app.core.exceptions import AuthenticationError, NotFoundError
-from app.core.security import create_access_token, revoke_token, verify_password
+from app.core.exceptions import AuthenticationError, ConflictError, NotFoundError
+from app.core.security import create_access_token, hash_password, revoke_token, verify_password
 from app.repositories.interfaces import FieldPulseRepository
-from app.schemas.auth import TechnicianProfile, TokenResponse
+from app.schemas.auth import (
+    TechnicianCreateRequest,
+    TechnicianProfile,
+    TechnicianUpdateRequest,
+    TokenResponse,
+)
 
 
 def _to_profile(record: dict[str, Any]) -> TechnicianProfile:
@@ -79,3 +85,52 @@ class AuthService:
     async def list_profiles(self) -> list[TechnicianProfile]:
         """List all technician profiles without credentials."""
         return [_to_profile(r) for r in await self.repo.list_technicians()]
+
+    async def create_profile(self, req: TechnicianCreateRequest) -> TechnicianProfile:
+        """Create a new technician or inventory manager account."""
+        tech_id = req.technician_id.strip().upper()
+        if await self.repo.get_technician(tech_id):
+            raise ConflictError(f"Profile '{tech_id}' already exists")
+        if await self.repo.get_technician_by_identifier(req.email.strip()):
+            raise ConflictError(f"Email '{req.email}' is already registered")
+        now = datetime.now(UTC).isoformat()
+        record = {
+            "technician_id": tech_id,
+            "name": req.name.strip(),
+            "email": req.email.strip().lower(),
+            "password_hash": hash_password(req.password),
+            "role": req.role,
+            "assigned_hub": req.assigned_hub.strip().upper(),
+            "preferred_languages": req.preferred_languages,
+            "is_active": True,
+            "created_at": now,
+        }
+        await self.repo.upsert_technician(record)
+        created = await self.repo.get_technician(tech_id)
+        if not created:
+            raise NotFoundError("Technician", tech_id)
+        return _to_profile(created)
+
+    async def update_profile(
+        self, technician_id: str, req: TechnicianUpdateRequest
+    ) -> TechnicianProfile:
+        """Update role, assigned hub, or active status for an existing profile."""
+        existing = await self.repo.get_technician(technician_id)
+        if not existing:
+            raise NotFoundError("Technician", technician_id)
+        updated = {
+            **existing,
+            "name": req.name.strip() if req.name is not None else existing["name"],
+            "role": req.role if req.role is not None else existing["role"],
+            "assigned_hub": (
+                req.assigned_hub.strip().upper()
+                if req.assigned_hub is not None
+                else existing["assigned_hub"]
+            ),
+            "is_active": req.is_active if req.is_active is not None else existing["is_active"],
+        }
+        await self.repo.upsert_technician(updated)
+        refreshed = await self.repo.get_technician(technician_id)
+        if not refreshed:
+            raise NotFoundError("Technician", technician_id)
+        return _to_profile(refreshed)

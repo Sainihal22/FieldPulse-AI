@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from app.core.config import Settings
 from app.repositories.interfaces import FieldPulseRepository
-from app.schemas.inventory import InventoryCheckRequest
+from app.schemas.inventory import InventoryCheckRequest, VoiceInventoryEntryRequest
 from app.schemas.knowledge import KnowledgeSearchRequest
 from app.services.audit_service import AuditService
 from app.services.confirmation_service import ConfirmationService
@@ -73,6 +73,16 @@ class RejectActionArgs(BaseModel):
     reason: str = Field(default="Technician declined operation")
 
 
+class ProposeInventoryEntryArgs(BaseModel):
+    part_id: str = Field(..., min_length=2)
+    part_name: str = Field(default="")
+    warehouse: str = Field(default="HYD")
+    quantity: int = Field(default=1, ge=1, le=500)
+    minimum_stock_level: int = Field(default=2, ge=0, le=1000)
+    hardware_compatibility: list[str] = Field(default_factory=list)
+    spoken_summary: str = Field(default="Entered via voice assistant")
+
+
 def build_gemini_tool_declarations() -> list[types.Tool]:
     """Build official google-genai FunctionDeclarations for Gemini Live API."""
     declarations = [
@@ -96,9 +106,10 @@ def build_gemini_tool_declarations() -> list[types.Tool]:
         types.FunctionDeclaration(
             name="search_sop",
             description=(
-                "Cross-language read-only search across English enterprise SOP PDFs, "
-                "hardware manuals, and historical RCA tickets. Always cite returned document_name "
-                "and page_number."
+                "Cross-language read-only search across enterprise manuals, checklists, "
+                "safety guides, incident reports, catalogues, warranties, diagrams, and FAQs. "
+                "Cite ONLY the returned human-readable document_title, then state what to do — "
+                "do NOT speak raw file codes like SOP-402 or SOP-421."
             ),
             parameters={
                 "type": "OBJECT",
@@ -186,9 +197,7 @@ def build_gemini_tool_declarations() -> list[types.Tool]:
         ),
         types.FunctionDeclaration(
             name="reject_pending_action",
-            description=(
-                "Cancel a pending proposal when the technician declines or says no."
-            ),
+            description=("Cancel a pending proposal when the technician declines or says no."),
             parameters={
                 "type": "OBJECT",
                 "properties": {
@@ -205,6 +214,27 @@ def build_gemini_tool_declarations() -> list[types.Tool]:
                 "interrupts mid-sentence."
             ),
             parameters={"type": "OBJECT", "properties": {}},
+        ),
+        types.FunctionDeclaration(
+            name="propose_inventory_entry",
+            description=(
+                "Submit a new spare part SKU or incoming stock quantity spoken via voice. "
+                "Requires above-designation approval (Inventory Manager, Operations Manager, "
+                "or Admin) before stock changes apply."
+            ),
+            parameters={
+                "type": "OBJECT",
+                "properties": {
+                    "part_id": {"type": "STRING", "description": "Spare part SKU e.g. PSU-750W."},
+                    "part_name": {"type": "STRING", "description": "Descriptive component name."},
+                    "warehouse": {"type": "STRING", "description": "Hub code e.g. HYD, BLR, CCU."},
+                    "quantity": {"type": "INTEGER", "description": "Units to add or stock."},
+                    "minimum_stock_level": {"type": "INTEGER"},
+                    "hardware_compatibility": {"type": "ARRAY", "items": {"type": "STRING"}},
+                    "spoken_summary": {"type": "STRING"},
+                },
+                "required": ["part_id", "quantity"],
+            },
         ),
     ]
     return [types.Tool(function_declarations=declarations)]
@@ -276,8 +306,9 @@ class AgentToolRouter:
             )
             self.last_rag_latency_ms = res.rag_latency_ms
             citations = [
-                f"{p.document_name} (Page {p.page_number})" for p in res.passages
-            ] + [f"Ticket #{inc.incident_id}" for inc in res.related_incidents]
+                f"{p.document_title or p.document_name} (Page {p.page_number})"
+                for p in res.passages
+            ] + [f"Past Incident on {inc.hardware_model}" for inc in res.related_incidents]
             self.last_citations = citations
 
             ui_events.append({"type": "rag_results", "data": res.model_dump()})
@@ -295,6 +326,7 @@ class AgentToolRouter:
                     {
                         "document_id": p.document_id,
                         "document_name": p.document_name,
+                        "document_title": p.document_title,
                         "page_number": p.page_number,
                     }
                     for p in res.passages
@@ -307,7 +339,12 @@ class AgentToolRouter:
                 total_latency_ms=res.rag_latency_ms,
             )
             ui_events.append({"type": "audit_event", "data": audit_ev.model_dump()})
-            return res.model_dump(), ui_events
+            payload_out = res.model_dump()
+            payload_out["spoken_citation_rule"] = (
+                "Refer strictly by document_title (e.g. Server Power Supply Fault Diagnostics), "
+                "NEVER speak raw file IDs like SOP-402 aloud, then give clear action steps."
+            )
+            return payload_out, ui_events
 
         if name == "check_inventory":
             ui_events.append({"type": "ui_state", "state": "checking_inventory"})
@@ -324,9 +361,7 @@ class AgentToolRouter:
             inv_ms = round((time.perf_counter() - started) * 1000.0, 2)
             self.last_inv_latency_ms = inv_ms
             ui_events.append({"type": "inventory_result", "data": inv_res.model_dump()})
-            ui_events.append(
-                {"type": "latency_metrics", "data": {"inventory_latency_ms": inv_ms}}
-            )
+            ui_events.append({"type": "latency_metrics", "data": {"inventory_latency_ms": inv_ms}})
             audit_ev = await self.audit.record_event(
                 technician_id=self.technician_id,
                 session_id=self.session_id,
@@ -385,12 +420,55 @@ class AgentToolRouter:
                 ),
             }, ui_events
 
+        if name == "propose_inventory_entry":
+            parsed = ProposeInventoryEntryArgs(**args)
+            profile = await self.repo.get_technician(self.technician_id)
+            requester_role = str(profile["role"]) if profile else "technician"
+            proposal = await self.confirmation.prepare_inventory_entry_proposal(
+                technician_id=self.technician_id,
+                requester_role=requester_role,
+                req=VoiceInventoryEntryRequest(
+                    part_id=parsed.part_id,
+                    part_name=parsed.part_name,
+                    warehouse_location=parsed.warehouse,
+                    quantity=parsed.quantity,
+                    minimum_stock_level=parsed.minimum_stock_level,
+                    hardware_compatibility=parsed.hardware_compatibility,
+                    spoken_summary=parsed.spoken_summary,
+                ),
+                session_id=self.session_id,
+            )
+            ui_events.append({"type": "ui_state", "state": "awaiting_confirmation"})
+            ui_events.append({"type": "pending_action", "data": proposal.model_dump()})
+            approvers = list(proposal.payload.get("required_approver_roles") or [])
+            hub_spoken = (
+                get_warehouse_city(proposal.payload["warehouse"]) or proposal.payload["warehouse"]
+            )
+            return {
+                "status": "AWAITING_HIGHER_APPROVAL",
+                "action_id": proposal.action_id,
+                "part_id": proposal.payload["part_id"],
+                "quantity": proposal.payload["quantity"],
+                "warehouse": proposal.payload["warehouse"],
+                "warehouse_city": hub_spoken,
+                "required_approver_roles": approvers,
+                "read_back_summary": proposal.read_back_summary,
+                "instruction": (
+                    f"Inform the user that request {proposal.action_id} to add "
+                    f"{parsed.quantity}x {proposal.payload['part_id']} in {hub_spoken} has been "
+                    f"queued for above-designation approval ({', '.join(approvers)})."
+                ),
+            }, ui_events
+
         if name == "confirm_pending_action":
             ui_events.append({"type": "ui_state", "state": "executing_action"})
             parsed = ConfirmActionArgs(**args)
+            profile = await self.repo.get_technician(self.technician_id)
+            actor_role = str(profile["role"]) if profile else "technician"
             exec_res = await self.confirmation.confirm_action(
                 action_id=parsed.action_id,
                 technician_id=self.technician_id,
+                actor_role=actor_role,
                 session_id=self.session_id,
                 source="voice",
                 confirmation_utterance=parsed.confirmation_utterance,
@@ -401,9 +479,12 @@ class AgentToolRouter:
 
         if name == "reject_pending_action":
             parsed = RejectActionArgs(**args)
+            profile = await self.repo.get_technician(self.technician_id)
+            actor_role = str(profile["role"]) if profile else "technician"
             rej_res = await self.confirmation.reject_action(
                 action_id=parsed.action_id,
                 technician_id=self.technician_id,
+                actor_role=actor_role,
                 reason=parsed.reason,
                 source="voice",
                 session_id=self.session_id,

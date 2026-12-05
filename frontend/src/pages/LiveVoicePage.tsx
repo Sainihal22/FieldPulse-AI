@@ -13,6 +13,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { createAudioDuplexController } from "@/audio/pcmWorklets";
 import { Badge, Button, Card } from "@/components/ui";
 import { RecordedConversationsPanel } from "@/components/RecordedConversationsPanel";
@@ -46,6 +47,7 @@ const UI_STATE_LABELS: Record<VoiceUiState, { label: string; tone: "slate" | "bl
 export function LiveVoicePage() {
   const token = useAuthStore((s) => s.token);
   const technician = useAuthStore((s) => s.technician);
+  const [searchParams] = useSearchParams();
 
   const [sessionId, setSessionId] = useState(() => `SESS-${Date.now().toString(36).toUpperCase()}`);
   const [uiState, setUiState] = useState<VoiceUiState>("idle");
@@ -55,7 +57,9 @@ export function LiveVoicePage() {
   const [language, setLanguage] = useState("Hinglish");
   const [rmsLevel, setRmsLevel] = useState(0);
   const [interimText, setInterimText] = useState("");
-  const [textInput, setTextInput] = useState("");
+  const [textInput, setTextInput] = useState(() => searchParams.get("prompt") ?? "");
+  const [languageLock, setLanguageLock] = useState("Auto-Detect");
+  const [idleSecondsLeft, setIdleSecondsLeft] = useState(8);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [transcripts, setTranscripts] = useState<VoiceTranscriptEntry[]>([]);
@@ -75,6 +79,12 @@ export function LiveVoicePage() {
   const audioRef = useRef(createAudioDuplexController());
   const languageRef = useRef(language);
   languageRef.current = language;
+  const lastActivityRef = useRef<number>(Date.now());
+
+  const markVoiceActivity = () => {
+    lastActivityRef.current = Date.now();
+    setIdleSecondsLeft(8);
+  };
 
   const setActiveLanguage = (nextLang: string) => {
     languageRef.current = nextLang;
@@ -132,14 +142,29 @@ export function LiveVoicePage() {
 
     if (type === "ui_state") {
       setUiState(ev.state as VoiceUiState);
+      if (ev.state !== "listening") {
+        markVoiceActivity();
+      }
     } else if (type === "session_ready") {
       setConnected(true);
+      markVoiceActivity();
       setErrorBanner(null);
+    } else if (type === "auto_stop") {
+      const stopMsg = String(ev.message || "Voice session stopped automatically.");
+      audioRef.current.flushPlayback();
+      appendTranscript({
+        speaker: "system",
+        text: stopMsg,
+        language: currentLang,
+      });
+      void stopVoiceSession(stopMsg);
     } else if (type === "language_detected") {
       setActiveLanguage(String(ev.language || "Hinglish"));
     } else if (type === "interim_input_transcript") {
+      markVoiceActivity();
       setInterimText(String(ev.text || ""));
     } else if (type === "input_transcript") {
+      markVoiceActivity();
       setInterimText("");
       const detectedLang = ev.language ? String(ev.language) : currentLang;
       if (ev.language) setActiveLanguage(detectedLang);
@@ -149,6 +174,7 @@ export function LiveVoicePage() {
         language: detectedLang,
       });
     } else if (type === "output_transcript") {
+      markVoiceActivity();
       appendTranscript({
         speaker: "ai",
         text: String(ev.text || ""),
@@ -282,7 +308,12 @@ export function LiveVoicePage() {
             }
           },
           (rms) => {
-            if (wsRef.current === ws) setRmsLevel(rms);
+            if (wsRef.current === ws) {
+              setRmsLevel(rms);
+              if (rms > 0.03) {
+                markVoiceActivity();
+              }
+            }
           },
           noiseSuppression,
         );
@@ -303,6 +334,7 @@ export function LiveVoicePage() {
     ws.onmessage = async (event) => {
       if (wsRef.current !== ws) return;
       if (event.data instanceof ArrayBuffer) {
+        markVoiceActivity();
         await audioRef.current.enqueuePlayback24k(event.data);
         return;
       }
@@ -331,14 +363,39 @@ export function LiveVoicePage() {
     };
   };
 
-  const stopVoiceSession = async () => {
+  const stopVoiceSession = async (reasonNote?: string) => {
     closeSocketSafely(wsRef.current, true);
     await audioRef.current.stopCapture();
     closeSocketSafely(wsRef.current, true);
     setMicActive(false);
     setConnected(false);
     setUiState("idle");
+    if (reasonNote) {
+      setErrorBanner(reasonNote);
+    }
   };
+
+  useEffect(() => {
+    if (!connected || uiState !== "listening") {
+      return undefined;
+    }
+    const timer = window.setInterval(() => {
+      const elapsedSec = Math.floor((Date.now() - lastActivityRef.current) / 1000);
+      const remaining = Math.max(0, 8 - elapsedSec);
+      setIdleSecondsLeft(remaining);
+      if (elapsedSec >= 8) {
+        window.clearInterval(timer);
+        const msg = "Voice interaction automatically turned off after 8 seconds of inactivity.";
+        appendTranscript({
+          speaker: "system",
+          text: msg,
+          language: languageRef.current,
+        });
+        void stopVoiceSession(msg);
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [connected, uiState]);
 
   const triggerBargeIn = () => {
     audioRef.current.flushPlayback();
@@ -357,6 +414,7 @@ export function LiveVoicePage() {
   const sendTextTurn = (e: React.FormEvent) => {
     e.preventDefault();
     if (!textInput.trim() || wsRef.current?.readyState !== WebSocket.OPEN) return;
+    markVoiceActivity();
     wsRef.current.send(JSON.stringify({ type: "text_input", text: textInput.trim() }));
     setTextInput("");
   };
@@ -423,6 +481,47 @@ export function LiveVoicePage() {
             {connected ? "● LIVE AUDIO" : "OFFLINE"}
           </Badge>
           <Badge tone={stateMeta.tone}>{stateMeta.label}</Badge>
+          <Badge tone="indigo">Voice: Aoede (Uniform)</Badge>
+          {connected && uiState === "listening" && (
+            <Badge tone={idleSecondsLeft <= 3 ? "amber" : "slate"}>
+              Auto-off: {idleSecondsLeft}s idle
+            </Badge>
+          )}
+          <select
+            aria-label="Lock conversation language"
+            value={languageLock}
+            onChange={(e) => {
+              const nextLang = e.target.value;
+              setLanguageLock(nextLang);
+              if (nextLang !== "Auto-Detect") {
+                setActiveLanguage(nextLang);
+              }
+              if (wsRef.current?.readyState === WebSocket.OPEN) {
+                wsRef.current.send(JSON.stringify({ type: "set_language", language: nextLang }));
+              }
+            }}
+            className="rounded-full bg-white/10 border border-white/20 px-2.5 py-1 text-xs text-white"
+          >
+            {[
+              "Auto-Detect",
+              "English",
+              "Hinglish",
+              "Hindi",
+              "Nepali",
+              "Bengali",
+              "Telugu-English",
+              "Tamil",
+              "Spanish",
+              "French",
+              "German",
+              "Arabic",
+              "Japanese",
+            ].map((langOpt) => (
+              <option key={langOpt} value={langOpt} className="text-slate-900">
+                Lang: {langOpt}
+              </option>
+            ))}
+          </select>
           <span className="rounded-full bg-white/10 px-3 py-1 font-mono">
             AI Latency: {Math.round(latencies.ai_latency_ms)} ms | {language}
           </span>
@@ -461,7 +560,7 @@ export function LiveVoicePage() {
                     <Volume2 className="h-4 w-4 text-amber-600" />
                     Barge-In
                   </Button>
-                  <Button variant="danger" onClick={stopVoiceSession}>
+                  <Button variant="danger" onClick={() => stopVoiceSession()}>
                     <Square className="h-3.5 w-3.5" />
                     Stop
                   </Button>
@@ -579,30 +678,52 @@ export function LiveVoicePage() {
           </form>
 
           {/* Pending Safety Gate Confirmation Card */}
-          {pendingAction && pendingAction.status === "PENDING" && (
-            <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-900">
-                  <ShieldAlert className="h-4 w-4 text-amber-600" />
-                  Mandatory Read-Back Confirmation Gate ({pendingAction.action_id})
-                </span>
-                <Badge tone="amber">AWAITING CONFIRMATION</Badge>
+          {pendingAction && pendingAction.status === "PENDING" && (() => {
+            const isHierarchicalEntry = pendingAction.action_type === "inventory_entry";
+            const requiredApprovers = Array.isArray(pendingAction.payload?.required_approver_roles)
+              ? (pendingAction.payload.required_approver_roles as string[])
+              : ["inventory_manager", "operations_manager", "admin"];
+            const canApproveEntry =
+              !isHierarchicalEntry ||
+              (technician?.role ? requiredApprovers.includes(technician.role) : false);
+            return (
+              <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-900">
+                    <ShieldAlert className="h-4 w-4 text-amber-600" />
+                    Mandatory Read-Back Confirmation Gate ({pendingAction.action_id})
+                  </span>
+                  <Badge tone="amber">
+                    {isHierarchicalEntry ? "ABOVE-DESIGNATION APPROVAL" : "AWAITING CONFIRMATION"}
+                  </Badge>
+                </div>
+                <p className="text-xs text-amber-950 leading-relaxed">
+                  {pendingAction.read_back_summary}
+                </p>
+                {!canApproveEntry && (
+                  <p className="text-[11px] font-medium text-amber-900 bg-amber-100/80 border border-amber-300 rounded px-2.5 py-1.5">
+                    Pending above-designation sign-off in Inventory Console (requires:{" "}
+                    {requiredApprovers.join(" / ")}).
+                  </p>
+                )}
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="success"
+                    size="sm"
+                    disabled={!canApproveEntry}
+                    onClick={handleConfirm}
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    Confirm &amp; Execute Write
+                  </Button>
+                  <Button variant="danger" size="sm" onClick={handleReject}>
+                    <XCircle className="h-4 w-4" />
+                    Reject Proposal
+                  </Button>
+                </div>
               </div>
-              <p className="text-xs text-amber-950 leading-relaxed">
-                {pendingAction.read_back_summary}
-              </p>
-              <div className="flex items-center gap-2">
-                <Button variant="success" size="sm" onClick={handleConfirm}>
-                  <CheckCircle2 className="h-4 w-4" />
-                  Confirm &amp; Execute Write
-                </Button>
-                <Button variant="danger" size="sm" onClick={handleReject}>
-                  <XCircle className="h-4 w-4" />
-                  Reject Proposal
-                </Button>
-              </div>
-            </div>
-          )}
+            );
+          })()}
         </Card>
 
         {/* RIGHT PANEL: Grounded Knowledge & Backend Actions */}

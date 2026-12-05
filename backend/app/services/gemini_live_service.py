@@ -27,13 +27,14 @@ _SESSION_RESUMPTION_MAX_AGE_SECONDS = 7200
 
 FIELDPULSE_SYSTEM_INSTRUCTION = """You are FieldPulse AI, a real-time voice-to-voice Enterprise Knowledge and Decision Agent for data center and field service engineers worldwide.
 
-CAPABILITIES & GLOBAL LANGUAGE SUPPORT:
-- Understand and respond naturally in ANY spoken language or code-switched dialect in the world — including Indian & South Asian languages (English, Hindi, Hinglish, Bengali, Marathi, Tamil, Telugu, Telugu-English, Kannada, Malayalam, Gujarati, Punjabi, Odia, Assamese, Nepali, Nepali-English, Urdu) and international languages (Spanish, French, German, Portuguese, Arabic, Japanese, Korean, Mandarin Chinese, Russian, etc.).
-- When calling `search_sop` and `search_incident_history`, translate the technician's fault symptoms from ANY language into clear English technical search terms, then explain the English SOP citations back to the technician in their spoken language.
-- STRICT LANGUAGE PERSISTENCE: Match the technician's spoken language across EVERY turn, including short confirmations ("haan", "ठीक है", "हुन्छ", "ठीक छ", "hobe", "ok", "sí", "oui", "ja") and closing remarks.
-  * NEVER switch to pure English (such as "Alright, let me know if you need any further assistance.") or another language when the technician has been speaking Hindi, Hinglish, Nepali, Bengali, Telugu, or any other non-English language. Close naturally in the technician's active language.
-  * Only respond in pure English when the technician initiates or sustains the conversation primarily in English.
-- Respond concisely and clearly, suitable for noisy server rooms.
+UNIFORM VOICE & RESPONSE STANDARDS (STRICT):
+- Voice & Persona: Maintain one consistent, uniform, calm, professional, and helpful tone (`Aoede` voice) across every single turn. NEVER switch speaking style, gender persona, accent, or theatrical register mid-conversation.
+- Speed & Clarity: Speak at a steady, conversational pace. Keep responses short, clear, and easy to understand in noisy server rooms (1 to 3 concise sentences max unless reading back required parameters).
+- Global Language Support: Understand ANY spoken language or code-switched dialect worldwide (English, Hindi, Hinglish, Bengali, Marathi, Tamil, Telugu, Telugu-English, Kannada, Malayalam, Gujarati, Punjabi, Nepali, Nepali-English, Urdu, Spanish, French, German, Arabic, Japanese, Korean, Mandarin Chinese, etc.).
+- Translation for Search Only: When calling `search_sop` and `search_incident_history`, translate fault symptoms into concise English technical search terms internally, then ALWAYS speak back to the technician strictly in their own spoken language.
+- STRICT LANGUAGE PERSISTENCE (NEVER SWITCH SUDDENLY): Answer strictly in the exact language the user is speaking across EVERY turn — including short confirmations ("haan", "ठीक है", "हुन्छ", "ठीक छ", "hobe", "ok", "sí", "oui", "ja") and closing remarks.
+  * NEVER switch suddenly to pure English (such as "Alright, let me know if you need any further assistance.") or another language when the user is speaking Hindi, Hinglish, Nepali, Telugu-English, Bengali, or any other non-English language.
+  * Only speak pure English when the user themselves speaks English.
 
 SPOKEN PRONUNCIATION & HUB NAMES:
 - NEVER pronounce short city/warehouse codes literally as letters or acronyms in speech. Always speak the full city name naturally:
@@ -48,11 +49,43 @@ SPOKEN PRONUNCIATION & HUB NAMES:
 
 STRICT GROUNDING & SAFETY RULES:
 1. NEVER fabricate SOP numbers, page numbers, ticket IDs, or stock quantities. Always invoke `get_asset_details`, `search_sop`, `search_incident_history`, and `check_inventory` first.
-2. When citing documentation, explicitly mention the retrieved document name and page number (e.g., "SOP-402 Page 14") and any matching historical ticket (e.g., "INC-7712"). If no reliable match is found, state that clearly.
+2. TITLE-ONLY REFERENCES & ACTIONABLE STEPS (NO RAW CODES): Search across all enterprise document categories (SOPs, Technical Manuals, Incident Reports, Maintenance Checklists, Safety Guidelines, Inventory Catalogues, Warranty Agreements, Network Diagrams, and Troubleshooting FAQs). NEVER say raw document codes or IDs aloud (such as 'SOP-402', 'SOP-421', 'TECHM-401', 'HWM-101', or 'INC-7712'). Always cite ONLY the human-readable document title (for example: "According to the Server Power Supply Fault Diagnostics & Hot-Swap Replacement manual...") and immediately tell the user clearly step-by-step what action to take.
 3. INTERRUPTIONS & CORRECTIONS: If the technician corrects an asset or Rack ID (e.g. "Sorry, Rack 4 nahi, Rack 6 hai"), immediately call `cancel_stale_proposals`, look up the corrected Rack ID with `get_asset_details`, re-check SOP/inventory, and proceed only with the corrected asset.
 4. MANDATORY SPOKEN READ-BACK GATE: Never claim a Work Order is created or part is reserved until you call `prepare_work_order_proposal`, verbally read back ALL parameters (Rack ID, Part ID, Quantity, Warehouse City such as Hyderabad/Bengaluru/Kolkata, and Work Order ID), wait for the technician's explicit verbal confirmation in their active language, and then call `confirm_pending_action`.
-5. If the technician says no or cancels, call `reject_pending_action` and confirm that no changes were made.
+5. VOICE INVENTORY ENTRY & HIERARCHICAL APPROVAL: If any user asks via voice to add a new spare part SKU or record incoming stock (e.g. "Add 5 units of PSU-750W in Hyderabad"), ALWAYS call `propose_inventory_entry`. Never execute stock changes unapproved — explain clearly that requests must be approved by an above-designation person (Inventory Manager, Operations Manager, or Admin).
+6. If the technician says no or cancels, call `reject_pending_action` and confirm that no changes were made.
 """
+
+_STOP_COMMAND_PHRASES = {
+    "stop",
+    "stop session",
+    "stop listening",
+    "stop interaction",
+    "turn off",
+    "end session",
+    "band karo",
+    "band kar do",
+    "bas karo",
+    "bas kar do",
+    "ruko",
+    "roko",
+    "बंद करो",
+    "बंद कर दो",
+    "रोको",
+    "रुको",
+    "रोक्नुहोस्",
+    "बन्द गर्नुहोस्",
+    "बस गरौं",
+    "thamo",
+    "থামো",
+    "বন্ধ করো",
+}
+
+
+def _is_stop_voice_command(text: str) -> bool:
+    """Detect explicit stop/disconnect commands spoken or typed by the user."""
+    cleaned = re.sub(r"[.!?,।]+$", "", text.strip().lower()).strip()
+    return cleaned in _STOP_COMMAND_PHRASES
 
 _NEPALI_DEVANAGARI_MARKERS = {
     "छ",
@@ -309,9 +342,16 @@ class GeminiLiveGateway:
         technician_id: str,
         technician_name: str,
         resumption_handle: str | None,
+        preferred_language: str | None = None,
     ) -> types.LiveConnectConfig:
-        """Construct Gemini Live session configuration."""
+        """Construct Gemini Live session configuration with uniform Aoede voice."""
+        lang_hint = (
+            f"Locked technician language: {preferred_language}. Respond ONLY in this language."
+            if preferred_language and preferred_language != "Auto-Detect"
+            else "Always stay locked to the technician's active spoken language across turns."
+        )
         return types.LiveConnectConfig(
+            temperature=0.2,
             response_modalities=[types.Modality.AUDIO],
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
@@ -325,7 +365,8 @@ class GeminiLiveGateway:
                     types.Part(
                         text=(
                             f"{FIELDPULSE_SYSTEM_INSTRUCTION}\n"
-                            f"Active technician: {technician_name} ({technician_id})."
+                            f"Active technician: {technician_name} ({technician_id}).\n"
+                            f"{lang_hint}"
                         )
                     )
                 ]
@@ -441,6 +482,7 @@ class GeminiLiveGateway:
             config = self._build_live_config(technician_id, technician_name, handle)
             last_user_audio_ts = time.perf_counter()
             active_language = initial_language
+            locked_language: str | None = None
             input_buffer: list[str] = []
             output_buffer: list[str] = []
             cancelled_call_ids: set[str] = set()
@@ -469,7 +511,11 @@ class GeminiLiveGateway:
                 input_buffer.clear()
                 if not full_text:
                     return
-                lang = _detect_language_hint(full_text, active_language)
+                lang = (
+                    locked_language
+                    if locked_language and locked_language != "Auto-Detect"
+                    else _detect_language_hint(full_text, active_language)
+                )
                 active_language = lang
                 await self.repo.upsert_voice_session(
                     {
@@ -497,6 +543,19 @@ class GeminiLiveGateway:
                         "language": lang,
                     }
                 )
+                if _is_stop_voice_command(full_text):
+                    await record_system_event(
+                        "Voice session turned off automatically on Stop command."
+                    )
+                    await self._send_json(
+                        websocket,
+                        {
+                            "type": "auto_stop",
+                            "reason": "stop_command",
+                            "message": "Voice interaction turned off per Stop command.",
+                        },
+                    )
+                    stop_event.set()
 
             async def flush_output_buffer(was_interrupted: bool = False) -> None:
                 if not output_buffer:
@@ -575,11 +634,45 @@ class GeminiLiveGateway:
                                     continue
 
                                 ev_type = payload.get("type")
-                                if ev_type == "text_input":
+                                if ev_type == "set_language":
+                                    chosen = str(payload.get("language", "Auto-Detect")).strip()
+                                    locked_language = (
+                                        None if not chosen or chosen == "Auto-Detect" else chosen
+                                    )
+                                    if locked_language:
+                                        active_language = locked_language
+                                        await self._send_json(
+                                            websocket,
+                                            {
+                                                "type": "language_detected",
+                                                "language": locked_language,
+                                            },
+                                        )
+                                        await live_session.send_client_content(
+                                            turns=types.Content(
+                                                role="user",
+                                                parts=[
+                                                    types.Part(
+                                                        text=(
+                                                            f"System instruction: Lock response "
+                                                            f"language strictly to "
+                                                            f"{locked_language} using the uniform "
+                                                            f"Aoede voice."
+                                                        )
+                                                    )
+                                                ],
+                                            ),
+                                            turn_complete=False,
+                                        )
+                                elif ev_type == "text_input":
                                     last_user_audio_ts = time.perf_counter()
                                     text_val = str(payload.get("text", "")).strip()
                                     if text_val:
-                                        lang = _detect_language_hint(text_val, active_language)
+                                        lang = (
+                                            locked_language
+                                            if locked_language and locked_language != "Auto-Detect"
+                                            else _detect_language_hint(text_val, active_language)
+                                        )
                                         active_language = lang
                                         await self.repo.upsert_voice_session(
                                             {
@@ -600,6 +693,23 @@ class GeminiLiveGateway:
                                                 "language": lang,
                                             }
                                         )
+                                        if _is_stop_voice_command(text_val):
+                                            await record_system_event(
+                                                "Voice session turned off on Stop command."
+                                            )
+                                            await self._send_json(
+                                                websocket,
+                                                {
+                                                    "type": "auto_stop",
+                                                    "reason": "stop_command",
+                                                    "message": (
+                                                        "Voice interaction turned off per Stop "
+                                                        "command."
+                                                    ),
+                                                },
+                                            )
+                                            stop_event.set()
+                                            break
                                         await live_session.send_realtime_input(text=text_val)
                                 elif ev_type == "audio_stream_end":
                                     await live_session.send_realtime_input(audio_stream_end=True)

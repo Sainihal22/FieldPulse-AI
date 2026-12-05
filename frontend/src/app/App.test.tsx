@@ -653,4 +653,209 @@ describe("FieldPulse AI Frontend Application", () => {
     expect(await screen.findByText(/Spare-Part Inventory Management/i)).toBeInTheDocument();
     expect(window.location.search).toBe("?part=PSU-750W");
   });
+
+  it("renders distinct role capabilities on InventoryPage for Technician, Inventory Manager, and Operations Manager", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes("/inventory/report")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({
+              total_skus: 1,
+              total_available_units: 4,
+              total_reserved_units: 0,
+              total_low_stock: 0,
+              recent_movements_count: 1,
+              warehouses: [
+                {
+                  warehouse: "HYD",
+                  city: "Hyderabad",
+                  total_skus: 1,
+                  available_units: 4,
+                  reserved_units: 0,
+                  low_stock_count: 0,
+                },
+              ],
+            }),
+          });
+        }
+        if (url.includes("/inventory/transactions")) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+        }
+        if (url.includes("/inventory")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                part_id: "PSU-750W",
+                part_name: "750W Platinum PSU",
+                part_description: "Hot-plug PSU",
+                hardware_compatibility: ["Dell PowerEdge R750"],
+                warehouse_location: "HYD",
+                available_quantity: 4,
+                reserved_quantity: 0,
+                minimum_stock_level: 2,
+                is_low_stock: false,
+                last_updated: new Date().toISOString(),
+              },
+            ],
+          });
+        }
+        if (url.includes("/actions")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                action_id: "ACT-ADJ-1",
+                session_id: "UI-STOCK-APPROVAL",
+                technician_id: "INV-201",
+                action_type: "stock_adjustment",
+                payload: { part_id: "PSU-750W", delta_available: -1 },
+                payload_hash: "sha256:xyz",
+                read_back_summary: "Stock discrepancy proposal for PSU-750W (-1)",
+                status: "PENDING",
+                idempotency_key: "k-adj-1",
+                created_at: new Date().toISOString(),
+                expires_at: new Date(Date.now() + 60_000).toISOString(),
+                resolved_at: null,
+                resolution_source: null,
+              },
+            ],
+          });
+        }
+        if (url.includes("/technicians")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                technician_id: "INV-201",
+                name: "Meera Nair",
+                email: "meera.inv@fieldpulse.ai",
+                role: "inventory_manager",
+                assigned_hub: "HYD",
+                preferred_languages: ["English"],
+                is_active: true,
+                created_at: new Date().toISOString(),
+              },
+            ],
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+      }),
+    );
+
+    // 1. Field Technician: read & request only, no Add / Import Stock or Manage Inventory Managers
+    seedAuthSession();
+    window.history.pushState({}, "", "/inventory");
+    const { unmount } = render(<App />);
+    expect(await screen.findByText(/Field Technician \(Read & Request\)/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Ask AI to Check Stock/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Voice Entry Request/i })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /Request Part/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Add \/ Import Stock/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Manage Inventory Managers/i)).not.toBeInTheDocument();
+    unmount();
+
+    // 2. Inventory Manager: can bring stock in (Manual/CSV/ERP) & edit stock, cannot manage inventory managers
+    useAuthStore.getState().setSession(
+      "test-inv-jwt",
+      {
+        technician_id: "INV-201",
+        name: "Meera Nair",
+        email: "meera.inv@fieldpulse.ai",
+        role: "inventory_manager",
+        assigned_hub: "HYD",
+        preferred_languages: ["English"],
+        is_active: true,
+        created_at: new Date().toISOString(),
+      },
+      new Date(Date.now() + 3600_000).toISOString(),
+    );
+    const { unmount: unmountInv } = render(<App />);
+    expect(await screen.findByText(/Inventory Manager \(Add & Edit Stock\)/i)).toBeInTheDocument();
+    const ingestBtn = screen.getByRole("button", { name: /Add \/ Import Stock/i });
+    expect(ingestBtn).toBeInTheDocument();
+    fireEvent.click(ingestBtn);
+    expect(await screen.findByRole("button", { name: /CSV \/ Excel Import/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /External ERP Sync/i })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /Edit Stock/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Manage Inventory Managers/i)).not.toBeInTheDocument();
+    unmountInv();
+
+    // 3. Operations Manager / Admin: approves adjustments, views all warehouses & manages managers
+    useAuthStore.getState().setSession(
+      "test-ops-jwt",
+      {
+        technician_id: "OPS-301",
+        name: "Vikram Sethi",
+        email: "vikram.ops@fieldpulse.ai",
+        role: "operations_manager",
+        assigned_hub: "HYD",
+        preferred_languages: ["English"],
+        is_active: true,
+        created_at: new Date().toISOString(),
+      },
+      new Date(Date.now() + 3600_000).toISOString(),
+    );
+    render(<App />);
+    expect(
+      await screen.findByRole("heading", { name: /Approve Stock Adjustments/i }),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /Approve Adjustment/i })).toBeInTheDocument();
+    expect(await screen.findByText(/All Warehouses & Inventory Health Report/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Manage Inventory Managers & Hub Personnel/i)).toBeInTheDocument();
+  });
+
+  it("displays hub stock totals, yellow low-stock warning banner, and top menu on InventoryPage", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((url: string) => {
+        if (url.includes("/inventory/transactions")) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+        }
+        if (url.includes("/inventory")) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => [
+              {
+                part_id: "FAN-MOD-R750",
+                part_name: "Chassis Cooling Fan",
+                part_description: "Low stock unit",
+                hardware_compatibility: ["Dell PowerEdge R750"],
+                warehouse_location: "HYD",
+                available_quantity: 1,
+                reserved_quantity: 0,
+                minimum_stock_level: 2,
+                is_low_stock: true,
+                last_updated: new Date().toISOString(),
+              },
+            ],
+          });
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => [] });
+      }),
+    );
+
+    seedAuthSession();
+    window.history.pushState({}, "", "/inventory");
+    render(<App />);
+
+    expect(await screen.findByText(/Total Available Stock per Hub/i)).toBeInTheDocument();
+    expect(screen.getByText(/Inventory Actions Menu:/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Export CSV/i })).toBeInTheDocument();
+    expect(screen.queryByText(/Recommended Inventory Data Flow/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Select spare part/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Select hardware model/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Select check hub/i)).toBeInTheDocument();
+    expect(screen.getByText(/Compatible Permutations & Combinations/i)).toBeInTheDocument();
+    const alertBanner = await screen.findByRole("alert");
+    expect(alertBanner).toHaveTextContent(/Low Stock Warning:/i);
+    expect(screen.getByText("Low Stock Warning")).toBeInTheDocument();
+  });
 });

@@ -11,6 +11,7 @@ from app.schemas.dashboard import ActivityItem, DashboardActivityResponse, Dashb
 from app.schemas.knowledge import IncidentTicketResponse
 from app.services.agent_service import get_warehouse_city
 from app.services.audit_service import AuditService
+from app.services.work_order_service import evaluate_work_order_sla
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -102,6 +103,29 @@ async def get_dashboard_summary(
     total_units_consumed = sum(p["units_used"] for p in top_consumed_products)
     top_part = top_consumed_products[0] if top_consumed_products else None
 
+    escalations: list[dict[str, Any]] = []
+    for w in work_orders:
+        sla = evaluate_work_order_sla(w)
+        if sla["escalation_level"] != "none":
+            escalations.append(
+                {
+                    "work_order_id": w["work_order_id"],
+                    "rack_id": w["rack_id"],
+                    "warehouse": w["warehouse"],
+                    "city": get_warehouse_city(w["warehouse"]) or w["warehouse"],
+                    "technician_id": w["technician_id"],
+                    "status": w["status"],
+                    "age_hours": sla["age_hours"],
+                    "escalation_level": sla["escalation_level"],
+                    "escalation_message": sla["escalation_message"],
+                    "notify_admin": sla["notify_admin"],
+                }
+            )
+    escalations.sort(
+        key=lambda e: (0 if e["escalation_level"] == "critical" else 1, -float(e["age_hours"]))
+    )
+    critical_escalations_count = sum(1 for e in escalations if e["escalation_level"] == "critical")
+
     return DashboardSummaryResponse(
         total_work_orders=len(work_orders),
         open_work_orders=open_count,
@@ -112,9 +136,7 @@ async def get_dashboard_summary(
         active_voice_sessions=len(active_sessions),
         avg_ai_response_latency_ms=telemetry.avg_ai_latency_ms,
         voice_session_status="Active" if active_sessions else "Standby",
-        work_orders_by_status=[
-            {"status": k, "count": v} for k, v in status_counts.items()
-        ],
+        work_orders_by_status=[{"status": k, "count": v} for k, v in status_counts.items()],
         inventory_by_part=[
             {
                 "part_id": item["part_id"],
@@ -131,6 +153,9 @@ async def get_dashboard_summary(
         top_used_part_units=top_part["units_used"] if top_part else 0,
         top_consumed_products=top_consumed_products,
         demand_by_city=demand_by_city,
+        escalated_work_orders_count=len(escalations),
+        critical_escalations_count=critical_escalations_count,
+        escalations=escalations,
     )
 
 

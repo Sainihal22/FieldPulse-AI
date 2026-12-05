@@ -5,6 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 WorkOrderStatus = Literal["open", "assigned", "in_progress", "completed", "cancelled"]
+EscalationLevel = Literal["none", "warning", "critical"]
 
 
 class WorkOrderCreateRequest(BaseModel):
@@ -52,3 +53,7 @@ class WorkOrderResponse(BaseModel):
     confirmation_timestamp: str | None = None
     audit_reference: str
     idempotency_key: str
+    age_hours: float = 0.0
+    escalation_level: EscalationLevel = "none"
+    escalation_message: str | None = None
+    notify_admin: bool = False

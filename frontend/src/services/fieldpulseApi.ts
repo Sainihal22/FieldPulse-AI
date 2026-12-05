@@ -6,14 +6,19 @@ import type {
   DashboardActivity,
   DashboardSummary,
   InventoryCheckResult,
+  InventoryImportResult,
   InventoryItem,
+  InventoryReport,
   InventoryTransaction,
   KnowledgeChunk,
   KnowledgeDocument,
   KnowledgeSearchResponse,
   PendingAction,
   RecordedConversationMessage,
+  StockAdjustmentType,
   TelemetrySummary,
+  TechnicianProfile,
+  TechnicianRole,
   TokenResponse,
   VoiceSessionRecord,
   WorkOrder,
@@ -81,10 +86,128 @@ export const fieldpulseApi = {
       body: JSON.stringify(payload),
     }),
 
-  adjustStock: (partId: string, delta_available: number, reason: string) =>
+  adjustStock: (
+    partId: string,
+    delta_available: number,
+    reason: string,
+    adjustment_type: StockAdjustmentType = "quantity_update",
+  ) =>
     apiFetch<InventoryItem>(`/inventory/${encodeURIComponent(partId)}/stock`, {
       method: "PATCH",
-      body: JSON.stringify({ delta_available, reason }),
+      body: JSON.stringify({ delta_available, reason, adjustment_type }),
+    }),
+
+  createInventoryPart: (payload: {
+    part_id: string;
+    part_name: string;
+    part_description: string;
+    hardware_compatibility: string[];
+    warehouse_location: string;
+    available_quantity: number;
+    minimum_stock_level: number;
+  }) =>
+    apiFetch<InventoryItem>("/inventory", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  requestStockAdjustmentApproval: (
+    partId: string,
+    delta_available: number,
+    reason: string,
+    adjustment_type: StockAdjustmentType = "discrepancy",
+  ) =>
+    apiFetch<PendingAction>(
+      `/inventory/${encodeURIComponent(partId)}/adjustment-requests`,
+      {
+        method: "POST",
+        body: JSON.stringify({ delta_available, reason, adjustment_type }),
+      },
+    ),
+
+  requestPartForWorkOrder: (payload: {
+    part_id: string;
+    warehouse_location: string;
+    quantity: number;
+    work_order_id?: string;
+    rack_id?: string;
+    reason?: string;
+  }) =>
+    apiFetch<PendingAction>("/inventory/request-part", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getInventoryReport: () => apiFetch<InventoryReport>("/inventory/report"),
+
+  importInventorySpreadsheet: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return apiFetch<InventoryImportResult>("/inventory/import", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  syncExternalErp: (payload: {
+    source_system: string;
+    reference_batch_id?: string;
+    records: Array<{
+      part_id: string;
+      part_name: string;
+      part_description?: string;
+      hardware_compatibility?: string[];
+      warehouse_location: string;
+      quantity_delta: number;
+      minimum_stock_level?: number;
+    }>;
+  }) =>
+    apiFetch<InventoryImportResult>("/inventory/erp-sync", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  createVoiceInventoryEntry: (payload: {
+    part_id: string;
+    part_name?: string;
+    part_description?: string;
+    hardware_compatibility?: string[];
+    warehouse_location: string;
+    quantity: number;
+    minimum_stock_level?: number;
+    spoken_summary: string;
+  }) =>
+    apiFetch<PendingAction>("/inventory/voice-entry", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  listTechnicians: () => apiFetch<TechnicianProfile[]>("/technicians"),
+
+  createTechnician: (payload: {
+    technician_id: string;
+    name: string;
+    email: string;
+    role: TechnicianRole;
+    assigned_hub: string;
+  }) =>
+    apiFetch<TechnicianProfile>("/technicians", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateTechnician: (
+    technicianId: string,
+    payload: {
+      name?: string;
+      role?: TechnicianRole;
+      assigned_hub?: string;
+      is_active?: boolean;
+    },
+  ) =>
+    apiFetch<TechnicianProfile>(`/technicians/${encodeURIComponent(technicianId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
     }),
 
   listWorkOrders: (status?: string) =>
@@ -113,6 +236,11 @@ export const fieldpulseApi = {
     apiFetch<WorkOrder>(`/work-orders/${encodeURIComponent(workOrderId)}`, {
       method: "PATCH",
       body: JSON.stringify(payload),
+    }),
+
+  escalateWorkOrder: (workOrderId: string) =>
+    apiFetch<WorkOrder>(`/work-orders/${encodeURIComponent(workOrderId)}/escalate`, {
+      method: "POST",
     }),
 
   listDocuments: () => apiFetch<KnowledgeDocument[]>("/knowledge/documents"),

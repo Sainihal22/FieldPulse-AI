@@ -194,9 +194,7 @@ def test_e2e_voice_workflow_with_interruption_and_confirmation(tmp_path: Path) -
         audio_out: list[bytes] = []
         pending_action_id: str | None = None
 
-        with client.websocket_connect(
-            f"/api/v1/voice/session/SESS-E2E-1?token={token}"
-        ) as ws:
+        with client.websocket_connect(f"/api/v1/voice/session/SESS-E2E-1?token={token}") as ws:
             # Stream 16kHz PCM audio bytes upstream
             ws.send_bytes(b"\x00\x01" * 160)
 
@@ -221,8 +219,7 @@ def test_e2e_voice_workflow_with_interruption_and_confirmation(tmp_path: Path) -
         assert len(fake_live.sent_audio_chunks) >= 1
         assert b"\x01\x02\x03\x04" in audio_out
         assert any(
-            e.get("type") == "interrupted" and e.get("superseded_actions") == 1
-            for e in events
+            e.get("type") == "interrupted" and e.get("superseded_actions") == 1 for e in events
         )
         assert any(e.get("type") == "rag_results" for e in events)
         assert any(e.get("type") == "inventory_result" for e in events)
@@ -368,12 +365,12 @@ def test_voice_session_ownership_and_rbac_for_messages(tmp_path: Path) -> None:
             )
         )
 
-        tok_101 = client.post(
-            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
-        ).json()["access_token"]
-        tok_102 = client.post(
-            "/api/v1/auth/demo-login", json={"technician_id": "TECH-102"}
-        ).json()["access_token"]
+        tok_101 = client.post("/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}).json()[
+            "access_token"
+        ]
+        tok_102 = client.post("/api/v1/auth/demo-login", json={"technician_id": "TECH-102"}).json()[
+            "access_token"
+        ]
         tok_199 = client.post(
             "/api/v1/auth/login",
             json={"identifier": "TECH-199", "password": "Pass@1234"},
@@ -457,9 +454,9 @@ def test_session_resumption_stale_clearing_and_safe_fallback(tmp_path: Path) -> 
     app.state.live_gateway_factory = _gateway_factory
 
     with TestClient(app) as client:
-        tok = client.post(
-            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
-        ).json()["access_token"]
+        tok = client.post("/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}).json()[
+            "access_token"
+        ]
 
         # 1. Connect and capture resumption handle
         with client.websocket_connect(f"/api/v1/voice/session/SESS-RES-1?token={tok}") as ws:
@@ -633,9 +630,9 @@ def test_tool_validation_cancellation_upstream_errors_and_transcript_buffering(
     app.state.live_gateway_factory = _gateway_factory
 
     with TestClient(app) as client:
-        tok = client.post(
-            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
-        ).json()["access_token"]
+        tok = client.post("/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}).json()[
+            "access_token"
+        ]
         events: list[dict[str, Any]] = []
         turn_completes = 0
 
@@ -812,9 +809,9 @@ def test_offline_e2e_retrieval_through_voice_tools(tmp_path: Path) -> None:
     app.state.live_gateway_factory = _gateway_factory
 
     with TestClient(app) as client:
-        tok = client.post(
-            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
-        ).json()["access_token"]
+        tok = client.post("/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}).json()[
+            "access_token"
+        ]
         headers = {"Authorization": f"Bearer {tok}"}
 
         events: list[dict[str, Any]] = []
@@ -900,9 +897,9 @@ def test_offline_e2e_rejection_safety_and_audit_chain(tmp_path: Path) -> None:
     app.state.live_gateway_factory = _gateway_factory
 
     with TestClient(app) as client:
-        tok = client.post(
-            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
-        ).json()["access_token"]
+        tok = client.post("/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}).json()[
+            "access_token"
+        ]
         headers = {"Authorization": f"Bearer {tok}"}
 
         baseline_logs = client.get("/api/v1/audit-logs", headers=headers).json()
@@ -1020,9 +1017,9 @@ def test_offline_e2e_confirmation_atomic_execution_and_dashboard(tmp_path: Path)
     app.state.live_gateway_factory = _gateway_factory
 
     with TestClient(app) as client:
-        tok = client.post(
-            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
-        ).json()["access_token"]
+        tok = client.post("/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}).json()[
+            "access_token"
+        ]
         headers = {"Authorization": f"Bearer {tok}"}
 
         summary_before = client.get("/api/v1/dashboard/summary", headers=headers).json()
@@ -1201,9 +1198,9 @@ def test_dashboard_summary_aggregates_product_usage_and_city_hubs(tmp_path: Path
     app = create_app()
     app.state.sqlite_db_override = SQLiteDatabase(tmp_path / "dash_agg.db")
     with TestClient(app) as client:
-        tok = client.post(
-            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
-        ).json()["access_token"]
+        tok = client.post("/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}).json()[
+            "access_token"
+        ]
         headers = {"Authorization": f"Bearer {tok}"}
 
         wo_res = client.post(
@@ -1233,3 +1230,73 @@ def test_dashboard_summary_aggregates_product_usage_and_city_hubs(tmp_path: Path
         assert maa["city"] == "Chennai"
         assert maa["work_orders"] == 1
         assert maa["units_consumed"] == 3
+
+
+def test_uniform_aoede_voice_stop_command_and_work_order_escalations(tmp_path: Path) -> None:
+    """Verify uniform Aoede voice config, stop command auto-stop, and SLA escalations."""
+    from datetime import timedelta
+
+    from app.services.gemini_live_service import (
+        FIELDPULSE_SYSTEM_INSTRUCTION,
+        GeminiLiveGateway,
+        _is_stop_voice_command,
+    )
+    from app.services.work_order_service import evaluate_work_order_sla
+
+    assert "Aoede" in FIELDPULSE_SYSTEM_INSTRUCTION
+    assert "UNIFORM VOICE & RESPONSE STANDARDS" in FIELDPULSE_SYSTEM_INSTRUCTION
+    assert _is_stop_voice_command("stop") is True
+    assert _is_stop_voice_command("Band karo.") is True
+    assert _is_stop_voice_command("बंद करो") is True
+    assert _is_stop_voice_command("Rack 4 check karo") is False
+
+    old_open = {
+        "work_order_id": "WO-SLA-1",
+        "status": "open",
+        "created_at": (datetime.now(UTC) - timedelta(hours=7)).isoformat(),
+        "recommended_action": "Replace PSU-750W",
+    }
+    sla_eval = evaluate_work_order_sla(old_open)
+    assert sla_eval["escalation_level"] == "critical"
+    assert sla_eval["notify_admin"] is True
+    assert sla_eval["age_hours"] >= 6.9
+
+    app = create_app()
+    app.state.sqlite_db_override = SQLiteDatabase(tmp_path / "escalate.db")
+    with TestClient(app) as client:
+        repo = app.state.repo
+        gw = GeminiLiveGateway(repo, Settings(sqlite_db_path=str(tmp_path / "escalate.db")))
+        cfg = gw._build_live_config("TECH-101", "Demo Technician", None, "Hinglish")
+        assert cfg.temperature == 0.2
+        assert cfg.speech_config.voice_config.prebuilt_voice_config.voice_name == "Aoede"
+
+        tok = client.post("/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}).json()[
+            "access_token"
+        ]
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        wo_res = client.post(
+            "/api/v1/work-orders",
+            headers=headers,
+            json={
+                "rack_id": "Rack 4",
+                "asset_id": "AST-RACK-04",
+                "issue_description": "Delayed repair SLA check",
+                "diagnosed_issue": "Fan fault",
+                "recommended_action": "Replace FAN-MOD-R750",
+                "required_spare_part": "FAN-MOD-R750",
+                "quantity": 1,
+                "warehouse": "HYD",
+                "idempotency_key": "sla-esc-001",
+            },
+        )
+        wo_id = wo_res.json()["work_order_id"]
+        esc = client.post(f"/api/v1/work-orders/{wo_id}/escalate", headers=headers)
+        assert esc.status_code == 200
+        assert esc.json()["escalation_level"] == "critical"
+        assert esc.json()["notify_admin"] is True
+
+        dash = client.get("/api/v1/dashboard/summary", headers=headers).json()
+        assert dash["escalated_work_orders_count"] >= 1
+        assert dash["critical_escalations_count"] >= 1
+        assert any(e["work_order_id"] == wo_id for e in dash["escalations"])

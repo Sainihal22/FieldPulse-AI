@@ -23,9 +23,7 @@ async def list_work_orders(
     repo: FieldPulseRepository = Depends(get_repository),
 ) -> list[WorkOrderResponse]:
     """List enterprise work orders."""
-    return await WorkOrderService(repo).list_work_orders(
-        status=status, technician_id=technician_id
-    )
+    return await WorkOrderService(repo).list_work_orders(status=status, technician_id=technician_id)
 
 
 @router.get("/{work_order_id}", response_model=WorkOrderResponse)
@@ -59,3 +57,13 @@ async def update_work_order(
 ) -> WorkOrderResponse:
     """Update permitted work-order fields (status, assignee, action)."""
     return await WorkOrderService(repo).update_work_order(work_order_id, payload)
+
+
+@router.post("/{work_order_id}/escalate", response_model=WorkOrderResponse)
+async def escalate_work_order(
+    work_order_id: str,
+    _: TechnicianProfile = Depends(get_current_technician),
+    repo: FieldPulseRepository = Depends(get_repository),
+) -> WorkOrderResponse:
+    """Flag a stalled work order as an immediate Admin / Operations Manager escalation."""
+    return await WorkOrderService(repo).escalate_work_order(work_order_id)

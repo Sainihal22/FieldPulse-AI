@@ -41,6 +41,7 @@ async def confirm_action(
     return await ConfirmationService(repo, get_settings()).confirm_action(
         action_id=action_id,
         technician_id=current.technician_id,
+        actor_role=current.role,
         session_id=payload.session_id,
         source=payload.source,
         confirmation_utterance=payload.confirmation_utterance,
@@ -58,6 +59,7 @@ async def reject_action(
     return await ConfirmationService(repo, get_settings()).reject_action(
         action_id=action_id,
         technician_id=current.technician_id,
+        actor_role=current.role,
         reason=payload.reason,
         source=payload.source,
     )

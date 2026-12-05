@@ -9,6 +9,8 @@ PendingActionType = Literal[
     "create_work_order_and_reserve",
     "reserve_spare_part",
     "update_work_order",
+    "stock_adjustment",
+    "inventory_entry",
 ]
 
 

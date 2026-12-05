@@ -4,7 +4,20 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-DocumentCategory = Literal["sop", "hardware_manual", "network_doc", "rca"]
+DocumentCategory = Literal[
+    "sop",
+    "hardware_manual",
+    "network_doc",
+    "rca",
+    "technical_manual",
+    "incident_report",
+    "maintenance_checklist",
+    "safety_guideline",
+    "inventory_catalogue",
+    "warranty_agreement",
+    "network_diagram",
+    "troubleshooting_faq",
+]
 
 
 class KnowledgeDocumentResponse(BaseModel):
@@ -29,6 +42,7 @@ class KnowledgeChunkResponse(BaseModel):
     chunk_id: str
     document_id: str
     document_name: str
+    document_title: str = ""
     page_number: int
     section_title: str
     content: str

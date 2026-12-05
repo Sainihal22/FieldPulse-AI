@@ -358,12 +358,17 @@ class RagService:
             if matched_terms >= 2 and score >= 1.5:
                 scored.append((round(score, 3), chunk))
 
+        docs = await self.repo.list_knowledge_documents()
+        title_by_doc_id = {d["document_id"]: d["title"] for d in docs}
         scored.sort(key=lambda item: item[0], reverse=True)
         return [
             KnowledgeChunkResponse(
                 chunk_id=chunk["chunk_id"],
                 document_id=chunk["document_id"],
                 document_name=chunk["document_name"],
+                document_title=title_by_doc_id.get(
+                    chunk["document_id"], chunk["document_name"]
+                ),
                 page_number=chunk["page_number"],
                 section_title=chunk["section_title"],
                 content=chunk["content"],

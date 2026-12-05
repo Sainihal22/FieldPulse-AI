@@ -3,27 +3,54 @@ import { BookOpen, FileText, Search, Upload } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Card } from "@/components/ui";
 import { fieldpulseApi } from "@/services/fieldpulseApi";
-import type { KnowledgeDocument, KnowledgeSearchResponse } from "@/types/api";
+import type {
+  KnowledgeDocumentCategory,
+  KnowledgeSearchResponse,
+} from "@/types/api";
 
 const CATEGORY_META: Record<
-  KnowledgeDocument["category"],
-  { label: string; tone: "blue" | "amber" | "indigo" | "emerald" }
+  KnowledgeDocumentCategory,
+  { label: string; tone: "blue" | "amber" | "indigo" | "emerald" | "rose" | "slate" }
 > = {
+  technical_manual: { label: "Technical Manual", tone: "blue" },
+  incident_report: { label: "Incident Report", tone: "rose" },
+  maintenance_checklist: { label: "Maintenance Checklist", tone: "emerald" },
+  safety_guideline: { label: "Safety Guideline", tone: "amber" },
+  inventory_catalogue: { label: "Inventory Catalogue", tone: "indigo" },
+  warranty_agreement: { label: "Warranty & SLA", tone: "slate" },
+  network_diagram: { label: "Network Diagram", tone: "indigo" },
+  troubleshooting_faq: { label: "Troubleshooting & FAQ", tone: "blue" },
   sop: { label: "SOP", tone: "blue" },
   hardware_manual: { label: "Hardware Manual", tone: "amber" },
   network_doc: { label: "Network Doc", tone: "indigo" },
   rca: { label: "Historical RCA", tone: "emerald" },
 };
 
+const EIGHT_CATEGORY_OPTIONS: Array<{ value: KnowledgeDocumentCategory; label: string }> = [
+  { value: "technical_manual", label: "1. Technical Manuals" },
+  { value: "incident_report", label: "2. Incident Reports" },
+  { value: "maintenance_checklist", label: "3. Maintenance Checklists" },
+  { value: "safety_guideline", label: "4. Safety Guidelines" },
+  { value: "inventory_catalogue", label: "5. Inventory Catalogues" },
+  { value: "warranty_agreement", label: "6. Warranty & Service Agreements" },
+  { value: "network_diagram", label: "7. Network & Infrastructure Diagrams" },
+  { value: "troubleshooting_faq", label: "8. Troubleshooting Guides & FAQs" },
+  { value: "sop", label: "Standard Operating Procedure (SOP)" },
+  { value: "hardware_manual", label: "Hardware Maintenance Manual" },
+  { value: "network_doc", label: "Server & Network Documentation" },
+  { value: "rca", label: "Historical RCA Report" },
+];
+
 export function KnowledgeBasePage() {
   const queryClient = useQueryClient();
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
-  const [categoryFilter, setCategoryFilter] = useState<"all" | KnowledgeDocument["category"]>("all");
+  const [categoryFilter, setCategoryFilter] = useState<"all" | KnowledgeDocumentCategory>("all");
   const [searchQuery, setSearchQuery] = useState("Rack 6 pe amber blink ho raha hai, SOP check karo");
   const [searchResult, setSearchResult] = useState<KnowledgeSearchResponse | null>(null);
 
   const [uploadTitle, setUploadTitle] = useState("");
-  const [uploadCategory, setUploadCategory] = useState<KnowledgeDocument["category"]>("sop");
+  const [uploadCategory, setUploadCategory] =
+    useState<KnowledgeDocumentCategory>("technical_manual");
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
@@ -32,12 +59,8 @@ export function KnowledgeBasePage() {
     queryFn: fieldpulseApi.listDocuments,
   });
 
-  const categoryCounts = {
-    sop: documents.filter((d) => d.category === "sop").length,
-    hardware_manual: documents.filter((d) => d.category === "hardware_manual").length,
-    network_doc: documents.filter((d) => d.category === "network_doc").length,
-    rca: documents.filter((d) => d.category === "rca").length,
-  };
+  const countByCategory = (cat: KnowledgeDocumentCategory) =>
+    documents.filter((d) => d.category === cat).length;
 
   const filteredDocuments =
     categoryFilter === "all"
@@ -58,7 +81,11 @@ export function KnowledgeBasePage() {
   const uploadMutation = useMutation({
     mutationFn: () => {
       if (!uploadFile) throw new Error("Choose a PDF file");
-      return fieldpulseApi.uploadDocument(uploadFile, uploadTitle || uploadFile.name, uploadCategory);
+      return fieldpulseApi.uploadDocument(
+        uploadFile,
+        uploadTitle || uploadFile.name,
+        uploadCategory,
+      );
     },
     onSuccess: (doc) => {
       setUploadError(null);
@@ -79,7 +106,9 @@ export function KnowledgeBasePage() {
           Enterprise Knowledge Base &amp; Cross-Language RAG
         </h2>
         <p className="text-sm text-slate-500">
-          Indexed English SOP PDFs, hardware manuals, and historical RCA tickets.
+          8 enterprise document categories: Technical Manuals, Incident Reports, Maintenance
+          Checklists, Safety Guidelines, Inventory Catalogues, Warranty Agreements, Network
+          Diagrams, Troubleshooting FAQs, plus SOPs.
         </p>
       </div>
 
@@ -150,7 +179,7 @@ export function KnowledgeBasePage() {
           <Card className="p-5 space-y-3">
             <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
               <Upload className="h-4 w-4 text-blue-600" />
-              Upload Enterprise SOP PDF
+              Upload Enterprise Document PDF
             </h3>
             {uploadError && (
               <p className="text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded p-2">
@@ -164,14 +193,16 @@ export function KnowledgeBasePage() {
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
             />
             <select
+              aria-label="Document Category"
               value={uploadCategory}
-              onChange={(e) => setUploadCategory(e.target.value as KnowledgeDocument["category"])}
+              onChange={(e) => setUploadCategory(e.target.value as KnowledgeDocumentCategory)}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
             >
-              <option value="sop">Standard Operating Procedure (SOP)</option>
-              <option value="hardware_manual">Hardware Maintenance Manual</option>
-              <option value="network_doc">Server &amp; Network Documentation</option>
-              <option value="rca">Historical RCA Report</option>
+              {EIGHT_CATEGORY_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
             </select>
             <input
               type="file"
@@ -194,39 +225,39 @@ export function KnowledgeBasePage() {
               Indexed Documents ({filteredDocuments.length})
             </h3>
             <div className="flex flex-wrap gap-1.5">
-              {[
-                { key: "all" as const, label: `All (${documents.length})` },
-                { key: "sop" as const, label: `SOP (${categoryCounts.sop})` },
-                {
-                  key: "hardware_manual" as const,
-                  label: `Hardware Manual (${categoryCounts.hardware_manual})`,
-                },
-                {
-                  key: "network_doc" as const,
-                  label: `Network Doc (${categoryCounts.network_doc})`,
-                },
-                {
-                  key: "rca" as const,
-                  label: `Historical RCA (${categoryCounts.rca})`,
-                },
-              ].map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setCategoryFilter(tab.key)}
-                  className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                    categoryFilter === tab.key
-                      ? "bg-blue-600 text-white"
-                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              <button
+                type="button"
+                onClick={() => setCategoryFilter("all")}
+                className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                  categoryFilter === "all"
+                    ? "bg-blue-600 text-white"
+                    : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                All ({documents.length})
+              </button>
+              {EIGHT_CATEGORY_OPTIONS.map((opt) => {
+                const count = countByCategory(opt.value);
+                if (count === 0) return null;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setCategoryFilter(opt.value)}
+                    className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      categoryFilter === opt.value
+                        ? "bg-blue-600 text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                    }`}
+                  >
+                    {CATEGORY_META[opt.value].label} ({count})
+                  </button>
+                );
+              })}
             </div>
             <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
               {filteredDocuments.map((doc) => {
-                const catMeta = CATEGORY_META[doc.category];
+                const catMeta = CATEGORY_META[doc.category] ?? { label: doc.category, tone: "slate" };
                 return (
                   <button
                     key={doc.document_id}
@@ -259,12 +290,15 @@ export function KnowledgeBasePage() {
         <Card className="lg:col-span-2 p-5">
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 mb-4">
             <BookOpen className="h-4 w-4 text-blue-600" />
-            {docDetail ? `${docDetail.document.document_name} — Extracted Pages` : "Select a Document"}
+            {docDetail
+              ? `${docDetail.document.document_name} — Extracted Pages`
+              : "Select a Document"}
           </h3>
           {!docDetail ? (
             <p className="text-xs text-slate-500">
-              Select an SOP or maintenance manual on the left to inspect its
-              page-by-page indexed passages.
+              Select any document across Technical Manuals, Incident Reports, Maintenance
+              Checklists, Safety Guidelines, Inventory Catalogues, Warranty Agreements, Network
+              Diagrams, Troubleshooting FAQs, or SOPs on the left to inspect its indexed pages.
             </p>
           ) : (
             <div className="space-y-3 max-h-[560px] overflow-y-auto pr-1">

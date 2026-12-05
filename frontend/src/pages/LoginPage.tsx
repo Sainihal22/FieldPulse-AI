@@ -71,8 +71,9 @@ export function LoginPage() {
               FieldPulse AI
             </h1>
             <p className="text-sm text-slate-300 mt-3 leading-relaxed">
-              Voice-powered enterprise knowledge &amp; decision agent for field
-              service engineers operating hands-busy in noisy data centers.
+              Multilingual real-time voice copilot connecting field engineers with
+              technical documentation, regional spare-part stock, and role-governed
+              work-order approvals.
             </p>
             <ul className="mt-6 space-y-3 text-xs text-slate-300">
               <li className="flex items-start gap-2.5">
@@ -85,21 +86,21 @@ export function LoginPage() {
               <li className="flex items-start gap-2.5">
                 <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
                 <span>
-                  Page-cited SOP PDF &amp; RCA ticket grounding (SOP-402 p.14,
-                  INC-7712).
+                  Actionable repair guidance grounded in technical manuals,
+                  incident reports, safety guides, and checklists by title.
                 </span>
               </li>
               <li className="flex items-start gap-2.5">
                 <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
                 <span>
-                  Mandatory spoken read-back safety gate before work orders or
-                  part reservations execute.
+                  Role-based inventory governance and confirmation safety gate
+                  before work orders or stock changes execute.
                 </span>
               </li>
             </ul>
           </div>
           <p className="text-[11px] text-slate-400 mt-8">
-            Team 404 – Not Found | Enterprise Field Support Console
+            FieldPulse AI | Enterprise Field Support Console
           </p>
         </div>
 
@@ -109,8 +110,7 @@ export function LoginPage() {
               Technician Sign In
             </h2>
             <p className="text-xs text-slate-500 mt-1">
-              Sign in with your technician credentials or use a seeded hackathon
-              demo profile.
+              Sign in with your account credentials or choose a role profile below.
             </p>
 
             {errorMsg && (
@@ -161,7 +161,7 @@ export function LoginPage() {
 
           <div className="mt-6 pt-5 border-t border-slate-200">
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2.5">
-              Hackathon Seeded Demo Accounts
+              Quick Role Access
             </p>
             <div className="grid grid-cols-1 gap-2">
               <Button
@@ -176,7 +176,52 @@ export function LoginPage() {
                   Demo Technician (TECH-101 · HYD)
                 </span>
                 <span className="text-[11px] text-slate-500">
-                  {demoLoading === "TECH-101" ? "Logging in..." : "One-Click"}
+                  {demoLoading === "TECH-101" ? "Logging in..." : "Read & Request"}
+                </span>
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                className="justify-between"
+                disabled={demoLoading !== null}
+                onClick={() => handleDemoLogin("INV-201")}
+              >
+                <span className="flex items-center gap-2">
+                  <UserCheck className="h-4 w-4 text-emerald-600" />
+                  Inventory Manager (Meera Nair · INV-201)
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  {demoLoading === "INV-201" ? "Logging in..." : "Add & Edit Stock"}
+                </span>
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                className="justify-between"
+                disabled={demoLoading !== null}
+                onClick={() => handleDemoLogin("OPS-301")}
+              >
+                <span className="flex items-center gap-2">
+                  <UserCheck className="h-4 w-4 text-amber-600" />
+                  Operations Manager (Vikram Sethi · OPS-301)
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  {demoLoading === "OPS-301" ? "Logging in..." : "Manage & Approve"}
+                </span>
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                className="justify-between"
+                disabled={demoLoading !== null}
+                onClick={() => handleDemoLogin("TECH-103")}
+              >
+                <span className="flex items-center gap-2">
+                  <UserCheck className="h-4 w-4 text-rose-600" />
+                  Admin (Arjun Verma · TECH-103)
+                </span>
+                <span className="text-[11px] text-slate-500">
+                  {demoLoading === "TECH-103" ? "Logging in..." : "Full Admin"}
                 </span>
               </Button>
               <Button

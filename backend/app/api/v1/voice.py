@@ -20,11 +20,11 @@ async def list_voice_sessions(
     current: TechnicianProfile = Depends(get_current_technician),
     repo: FieldPulseRepository = Depends(get_repository),
 ) -> list[dict[str, Any]]:
-    """List recent voice sessions (all for lead_engineer/admin, own for technician)."""
+    """List recent voice sessions (all for managers/leads/admins, own for technician)."""
     sessions = await repo.list_voice_sessions(limit=50)
     visible = (
         sessions
-        if current.role in {"lead_engineer", "admin"}
+        if current.role in {"operations_manager", "lead_engineer", "admin"}
         else [s for s in sessions if s["technician_id"] == current.technician_id]
     )
     enriched: list[dict[str, Any]] = []
@@ -46,7 +46,7 @@ async def get_session_messages(
         raise NotFoundError("VoiceSession", session_id)
     if (
         session["technician_id"] != current.technician_id
-        and current.role not in {"lead_engineer", "admin"}
+        and current.role not in {"operations_manager", "lead_engineer", "admin"}
     ):
         raise AuthorizationError("Technicians can only inspect their own voice session messages")
     return await repo.list_conversation_messages(session_id)
