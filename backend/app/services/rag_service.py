@@ -23,27 +23,34 @@ from app.schemas.knowledge import (
     KnowledgeSearchResponse,
 )
 
-# Cross-language Hinglish / Hindi / Telugu technical synonym expansion map
+# Cross-language Hinglish / Hindi / Nepali / Telugu technical synonym expansion map
 _VERNACULAR_SYNONYMS: dict[str, str] = {
     "amber": "amber led blinking psu power supply fault",
     "peeli": "amber yellow led blinking fault",
+    "pahelo": "amber yellow led blinking fault",
     "blink": "blinking led fault",
     "blinking": "amber led blinking fault",
     "light": "led indicator fault",
     "batti": "led indicator power",
+    "baleko": "blinking led glowing amber",
+    "baliraheko": "blinking led glowing amber",
     "bijli": "power supply psu ac dc",
+    "bijuli": "power supply psu ac dc",
     "power": "power supply psu 750w",
     "psu": "psu-750w power supply amber led",
     "smps": "psu power supply",
     "pankha": "fan module cooling thermal rpm",
     "fan": "fan-mod-r750 cooling thermal rpm",
     "garam": "thermal temperature cooling fan",
+    "tato": "thermal temperature cooling fan",
     "heat": "thermal temperature cooling fan",
     "network": "sfp28 uplink switch link flapping",
     "fiber": "sfp28 optical transceiver",
     "port": "uplink interface link flapping crc",
     "kharab": "failure fault replace swap",
+    "bigriyeko": "failure fault replace swap",
     "band": "down failure fault off",
+    "bando": "down failure fault off",
     "pani": "fault issue",
     "velugutundi": "blinking led glowing",
     "velugu": "led light",
@@ -51,7 +58,32 @@ _VERNACULAR_SYNONYMS: dict[str, str] = {
     "kavali": "need replacement",
     "check": "diagnose verify inspect",
     "dekho": "check inspect verify",
+    "hernuhos": "check inspect verify",
+    "janch": "check inspect diagnose",
     "karo": "check procedure sop",
+    "garnuhos": "check procedure sop",
+    "phernuhos": "replace swap",
+}
+
+_DEVANAGARI_TECH_SYNONYMS: dict[str, str] = {
+    "बत्ती": "led light indicator",
+    "बलेको": "blinking led glowing",
+    "बलिरहेको": "blinking led glowing",
+    "पहेंलो": "amber yellow",
+    "पहेलो": "amber yellow",
+    "बिजुली": "power supply psu",
+    "बिजली": "power supply psu",
+    "पावर": "power supply psu",
+    "पंखा": "fan cooling thermal",
+    "तातो": "thermal temperature cooling fan",
+    "गर्म": "thermal temperature cooling fan",
+    "खराब": "failure fault replace",
+    "बिग्रिएको": "failure fault replace",
+    "जाँच": "check inspect diagnose",
+    "जांच": "check inspect diagnose",
+    "हेर्नुहोस्": "check inspect verify",
+    "फेर्नुहोस्": "replace swap",
+    "रैक": "rack",
 }
 
 _STOP_WORDS = {
@@ -63,6 +95,9 @@ _STOP_WORDS = {
     "par",
     "mein",
     "me",
+    "ma",
+    "cha",
+    "chha",
     "ka",
     "ki",
     "ke",
@@ -73,6 +108,8 @@ _STOP_WORDS = {
     "doon",
     "kya",
     "nahi",
+    "garnuhos",
+    "hunchha",
     "sorry",
     "the",
     "and",
@@ -91,9 +128,12 @@ def _tokenize(text: str) -> list[str]:
 
 
 def normalize_cross_language_query(query: str) -> str:
-    """Translate common Hinglish/Telugu/Hindi technical tokens into English search terms."""
+    """Translate common Hinglish/Hindi/Nepali/Telugu terms into English search terms."""
     tokens = _tokenize(query)
     expanded: list[str] = list(tokens)
+    for dev_word, eng_terms in _DEVANAGARI_TECH_SYNONYMS.items():
+        if dev_word in query:
+            expanded.extend(_tokenize(eng_terms))
     for tok in tokens:
         if tok in _VERNACULAR_SYNONYMS:
             expanded.extend(_tokenize(_VERNACULAR_SYNONYMS[tok]))

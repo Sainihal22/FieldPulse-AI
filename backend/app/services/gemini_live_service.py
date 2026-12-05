@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -24,30 +25,210 @@ logger = logging.getLogger(__name__)
 
 _SESSION_RESUMPTION_MAX_AGE_SECONDS = 7200
 
-FIELDPULSE_SYSTEM_INSTRUCTION = """You are FieldPulse AI, a real-time voice-to-voice Enterprise Knowledge and Decision Agent for data center and field service engineers in India.
+FIELDPULSE_SYSTEM_INSTRUCTION = """You are FieldPulse AI, a real-time voice-to-voice Enterprise Knowledge and Decision Agent for data center and field service engineers in India and neighboring regions.
 
 CAPABILITIES & LANGUAGE:
-- Understand natural English, Hindi, Telugu, Hinglish, and regional code-switched speech.
-- Respond concisely and clearly in the technician's spoken language (e.g., Hinglish or English), suitable for noisy server rooms.
+- Understand natural English, Hindi (including Devanagari speech such as "ठीक है, कर दो", "हाँ"), Hinglish, Nepali (including Devanagari & Romanized Nepali such as "ठीक छ, गर्नुहोस्", "हुन्छ", "बलेको छ", "रैकमा बत्ती बलेको छ"), Nepali-English, Telugu, and Telugu-English code-switched speech.
+- STRICT LANGUAGE PERSISTENCE: Match the technician's spoken language across EVERY turn, including short confirmations ("haan", "ठीक है", "हुन्छ", "ठीक छ", "ok") and closing remarks.
+  * If the technician speaks Nepali or Nepali-English, ALWAYS respond in Nepali or Nepali-English (for example, to close: "Hunchha, aru kehi sahayog chahinchha bhane bhannuhola."). NEVER confuse Nepali with Hindi or switch to Hindi/English after a Nepali turn.
+  * If the technician speaks Hindi or Hinglish, ALWAYS respond in Hindi or Hinglish (for example, to close: "Theek hai, agar aur koi madad chahiye toh bataiye."). NEVER switch to pure English (such as "Alright, let me know if you need any further assistance.") after a Hindi or Hinglish turn.
+  * If the technician speaks Telugu or Telugu-English, keep responding in Telugu-English (e.g., "Sare, inkemaina help kavali ante cheppandi.").
+  * Only respond in pure English when the technician initiates or sustains the conversation primarily in English.
+- Respond concisely and clearly, suitable for noisy server rooms.
+
+SPOKEN PRONUNCIATION & HUB NAMES:
+- NEVER pronounce short city/warehouse codes literally as letters or acronyms in speech. Always speak the full city name naturally:
+  * HYD -> "Hyderabad"
+  * BLR -> "Bengaluru"
+  * MAA -> "Chennai"
+  * BOM / MUM -> "Mumbai"
+  * DEL -> "Delhi"
+  * PNQ -> "Pune"
+  * CCU -> "Kolkata"
+- For tool arguments (`check_inventory`, `prepare_work_order_proposal`), keep passing the exact uppercase hub code ("HYD", "BLR", etc.).
 
 STRICT GROUNDING & SAFETY RULES:
 1. NEVER fabricate SOP numbers, page numbers, ticket IDs, or stock quantities. Always invoke `get_asset_details`, `search_sop`, `search_incident_history`, and `check_inventory` first.
 2. When citing documentation, explicitly mention the retrieved document name and page number (e.g., "SOP-402 Page 14") and any matching historical ticket (e.g., "INC-7712"). If no reliable match is found, state that clearly.
 3. INTERRUPTIONS & CORRECTIONS: If the technician corrects an asset or Rack ID (e.g. "Sorry, Rack 4 nahi, Rack 6 hai"), immediately call `cancel_stale_proposals`, look up the corrected Rack ID with `get_asset_details`, re-check SOP/inventory, and proceed only with the corrected asset.
-4. MANDATORY SPOKEN READ-BACK GATE: Never claim a Work Order is created or part is reserved until you call `prepare_work_order_proposal`, verbally read back ALL parameters (Rack ID, Part ID, Quantity, Warehouse Hub, and Work Order ID), wait for the technician's explicit verbal confirmation ("Haan, kar do" / "Yes proceed"), and then call `confirm_pending_action`.
+4. MANDATORY SPOKEN READ-BACK GATE: Never claim a Work Order is created or part is reserved until you call `prepare_work_order_proposal`, verbally read back ALL parameters (Rack ID, Part ID, Quantity, Warehouse City such as Hyderabad/Bengaluru, and Work Order ID), wait for the technician's explicit verbal confirmation ("Haan, kar do" / "ठीक है, कर दो" / "हुन्छ, गर्नुहोस्" / "Yes proceed"), and then call `confirm_pending_action`.
 5. If the technician says no or cancels, call `reject_pending_action` and confirm that no changes were made.
 """
 
+_NEPALI_DEVANAGARI_MARKERS = {
+    "छ",
+    "छन्",
+    "छैन",
+    "छु",
+    "गर्नुहोस्",
+    "गर्नुस्",
+    "गर्नु",
+    "गरौं",
+    "गर्न",
+    "हुन्छ",
+    "हुँदैन",
+    "होइन",
+    "भयो",
+    "भएको",
+    "बलेको",
+    "बलिरहेको",
+    "तपाईं",
+    "तपाइँ",
+    "हामी",
+    "मेरो",
+    "राम्रो",
+    "कृपया",
+    "हेर्नुहोस्",
+    "जाँच",
+    "भन्नुहोस्",
+    "दिनुहोस्",
+    "चाहिन्छ",
+    "मदत",
+    "बिग्रिएको",
+    "फेर्नुहोस्",
+}
+_HINDI_DEVANAGARI_MARKERS = {
+    "है",
+    "हैं",
+    "हूँ",
+    "करो",
+    "करें",
+    "कीजिए",
+    "नहीं",
+    "रहा",
+    "रही",
+    "रहे",
+    "गया",
+    "गई",
+    "चाहिए",
+    "आप",
+    "बताइए",
+    "देखिए",
+    "हमारा",
+}
+_NEPALI_ROMAN_MARKERS = {
+    "chha",
+    "cha",
+    "chhaina",
+    "chaina",
+    "garnuhos",
+    "garnus",
+    "garnu",
+    "garau",
+    "hunchha",
+    "hunxa",
+    "hoina",
+    "bhayo",
+    "bhaeko",
+    "baleko",
+    "baliraheko",
+    "bigriyeko",
+    "tapai",
+    "tapain",
+    "hamro",
+    "ramro",
+    "kripaya",
+    "hernuhos",
+    "janch",
+    "chahiyo",
+    "chahinchha",
+    "bhannuhos",
+    "phernuhos",
+    "malai",
+}
+_HINGLISH_MARKERS = {
+    "hai",
+    "karo",
+    "kar",
+    "raha",
+    "rahi",
+    "rahe",
+    "nahi",
+    "nhi",
+    "pe",
+    "par",
+    "mein",
+    "haan",
+    "han",
+    "theek",
+    "thik",
+    "doon",
+    "dekho",
+    "kya",
+    "gaya",
+    "gayi",
+    "batao",
+    "chahiye",
+    "accha",
+    "acha",
+    "ji",
+    "aur",
+}
+_TELUGU_MARKERS = {
+    "undi",
+    "velugutundi",
+    "marpu",
+    "kavali",
+    "chesi",
+    "cheppu",
+    "cheyyi",
+    "sare",
+    "ledu",
+    "avunu",
+    "inka",
+}
+_NEUTRAL_ACK_TOKENS = {
+    "ok",
+    "okay",
+    "yes",
+    "yeah",
+    "yep",
+    "no",
+    "hmm",
+    "hm",
+    "done",
+    "alright",
+    "fine",
+    "sure",
+    "thanks",
+    "thank",
+    "you",
+}
 
-def _detect_language_hint(text: str) -> str:
-    lower = text.lower()
-    hinglish_markers = {"hai", "karo", "raha", "nahi", "pe", "mein", "haan", "doon", "dekho"}
-    telugu_markers = {"undi", "velugutundi", "marpu", "kavali", "chesi"}
-    tokens = set(lower.split())
-    if tokens & telugu_markers:
+
+def _detect_language_hint(text: str, previous_language: str | None = None) -> str:
+    """Infer technician language across English, Hindi/Hinglish, Nepali, and Telugu scripts."""
+    devanagari_tokens = set(re.findall(r"[\u0900-\u097f]+", text))
+    has_telugu_script = any("\u0c00" <= ch <= "\u0c7f" for ch in text)
+    has_latin_word = bool(re.search(r"[a-zA-Z]{2,}", text))
+
+    if has_telugu_script:
         return "Telugu-English"
-    if tokens & hinglish_markers:
+
+    if devanagari_tokens:
+        is_nepali_text = bool(devanagari_tokens & _NEPALI_DEVANAGARI_MARKERS) or any(
+            w.endswith(("मा", "होस्", "नुस्")) for w in devanagari_tokens
+        )
+        is_hindi_text = bool(devanagari_tokens & _HINDI_DEVANAGARI_MARKERS)
+        if is_nepali_text or (
+            previous_language in {"Nepali", "Nepali-English"} and not is_hindi_text
+        ):
+            if has_latin_word or previous_language == "Nepali-English":
+                return "Nepali-English"
+            return "Nepali"
+        if has_latin_word or previous_language == "Hinglish":
+            return "Hinglish"
+        return "Hindi"
+
+    tokens = set(re.findall(r"[a-z]+", text.lower()))
+    if tokens & _TELUGU_MARKERS:
+        return "Telugu-English"
+    if tokens & _NEPALI_ROMAN_MARKERS:
+        return "Nepali-English" if has_latin_word else "Nepali"
+    if tokens & _HINGLISH_MARKERS:
         return "Hinglish"
+    if (not tokens or tokens <= _NEUTRAL_ACK_TOKENS) and previous_language:
+        return previous_language
     return "English"
 
 
@@ -80,7 +261,15 @@ class GeminiLiveGateway:
     ) -> None:
         self.repo = repo
         self.settings = settings
-        self.client_factory = client_factory or (lambda key: genai.Client(api_key=key))
+        self.client_factory = client_factory or (
+            lambda key: genai.Client(
+                api_key=key,
+                http_options=types.HttpOptions(
+                    api_version="v1beta",
+                    base_url="https://generativelanguage.googleapis.com",
+                ),
+            )
+        )
 
     def _build_live_config(
         self,
@@ -223,6 +412,22 @@ class GeminiLiveGateway:
             output_buffer: list[str] = []
             cancelled_call_ids: set[str] = set()
 
+            async def record_system_event(
+                text: str, was_interrupted: bool = False
+            ) -> None:
+                if not text.strip():
+                    return
+                await self.repo.append_conversation_message(
+                    {
+                        "session_id": session_id,
+                        "speaker": "system",
+                        "text": text,
+                        "language": active_language,
+                        "was_interrupted": was_interrupted,
+                        "is_read_back": False,
+                    }
+                )
+
             async def flush_input_buffer() -> None:
                 nonlocal active_language
                 if not input_buffer:
@@ -231,7 +436,7 @@ class GeminiLiveGateway:
                 input_buffer.clear()
                 if not full_text:
                     return
-                lang = _detect_language_hint(full_text)
+                lang = _detect_language_hint(full_text, active_language)
                 active_language = lang
                 await self.repo.upsert_voice_session(
                     {
@@ -341,7 +546,7 @@ class GeminiLiveGateway:
                                     last_user_audio_ts = time.perf_counter()
                                     text_val = str(payload.get("text", "")).strip()
                                     if text_val:
-                                        lang = _detect_language_hint(text_val)
+                                        lang = _detect_language_hint(text_val, active_language)
                                         active_language = lang
                                         await self.repo.upsert_voice_session(
                                             {
@@ -367,6 +572,15 @@ class GeminiLiveGateway:
                                     await live_session.send_realtime_input(audio_stream_end=True)
                                 elif ev_type == "client_barge_in":
                                     sup = await confirmation.supersede_session_actions(session_id)
+                                    await record_system_event(
+                                        (
+                                            f"Technician triggered barge-in and superseded {sup} "
+                                            "pending proposal(s)."
+                                            if sup > 0
+                                            else "Technician triggered barge-in."
+                                        ),
+                                        was_interrupted=True,
+                                    )
                                     await self._send_json(
                                         websocket, {"type": "proposals_superseded", "count": sup}
                                     )
@@ -390,6 +604,7 @@ class GeminiLiveGateway:
                                             },
                                         )
                                         continue
+                                    await record_system_event(res.message)
                                     await self._send_json(
                                         websocket,
                                         {"type": "action_executed", "data": res.model_dump()},
@@ -401,7 +616,10 @@ class GeminiLiveGateway:
                                                 types.Part(
                                                     text=(
                                                         f"System note: Technician confirmed {action_id} "
-                                                        f"in UI. {res.message} Announce completion briefly."
+                                                        f"in UI. {res.message} Announce completion "
+                                                        f"briefly in {active_language} using full "
+                                                        "hub city names (e.g. Hyderabad instead of "
+                                                        "HYD)."
                                                     )
                                                 )
                                             ],
@@ -428,6 +646,7 @@ class GeminiLiveGateway:
                                             },
                                         )
                                         continue
+                                    await record_system_event(rej.message)
                                     await self._send_json(
                                         websocket,
                                         {"type": "action_rejected", "data": rej.model_dump()},
@@ -598,6 +817,11 @@ class GeminiLiveGateway:
                                         }
                                         ui_events = []
                                     for ev in ui_events:
+                                        if ev.get("type") in {"action_executed", "action_rejected"}:
+                                            ev_msg = str(
+                                                (ev.get("data") or {}).get("message", "")
+                                            )
+                                            await record_system_event(ev_msg)
                                         await self._send_json(websocket, ev)
                                     func_responses.append(
                                         types.FunctionResponse(

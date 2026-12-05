@@ -1,5 +1,7 @@
 """Dashboard KPI and activity feed endpoints."""
 
+from typing import Any
+
 from fastapi import APIRouter, Depends
 
 from app.dependencies.auth import get_current_technician, get_repository
@@ -7,6 +9,7 @@ from app.repositories.interfaces import FieldPulseRepository
 from app.schemas.auth import TechnicianProfile
 from app.schemas.dashboard import ActivityItem, DashboardActivityResponse, DashboardSummaryResponse
 from app.schemas.knowledge import IncidentTicketResponse
+from app.services.agent_service import get_warehouse_city
 from app.services.audit_service import AuditService
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
@@ -35,6 +38,70 @@ async def get_dashboard_summary(
     for w in work_orders:
         status_counts[w["status"]] = status_counts.get(w["status"], 0) + 1
 
+    inv_by_id = {item["part_id"]: item for item in inventory}
+    usage_map: dict[str, dict[str, Any]] = {}
+    city_map: dict[str, dict[str, Any]] = {}
+
+    def _ensure_city(hub_code: str) -> dict[str, Any]:
+        code = hub_code.strip().upper() or "HYD"
+        if code not in city_map:
+            city_map[code] = {
+                "hub": code,
+                "city": get_warehouse_city(code) or code,
+                "work_orders": 0,
+                "units_consumed": 0,
+                "inventory_parts": 0,
+                "available_units": 0,
+                "low_stock_parts": 0,
+            }
+        return city_map[code]
+
+    for item in inventory:
+        city_entry = _ensure_city(str(item["warehouse_location"]))
+        city_entry["inventory_parts"] += 1
+        city_entry["available_units"] += int(item["available_quantity"])
+        if item["is_low_stock"]:
+            city_entry["low_stock_parts"] += 1
+
+    for w in work_orders:
+        city_entry = _ensure_city(str(w["warehouse"]))
+        city_entry["work_orders"] += 1
+        if w["status"] == "cancelled":
+            continue
+        qty = int(w.get("quantity", 1))
+        city_entry["units_consumed"] += qty
+        part_id = str(w["required_spare_part"])
+        inv_meta = inv_by_id.get(part_id, {})
+        bucket = usage_map.setdefault(
+            part_id,
+            {
+                "part_id": part_id,
+                "part_name": inv_meta.get("part_name", part_id),
+                "units_used": 0,
+                "work_order_count": 0,
+                "completed_units": 0,
+                "active_units": 0,
+                "primary_hub": inv_meta.get("warehouse_location", w["warehouse"]),
+            },
+        )
+        bucket["units_used"] += qty
+        bucket["work_order_count"] += 1
+        if w["status"] == "completed":
+            bucket["completed_units"] += qty
+        elif w["status"] in open_statuses:
+            bucket["active_units"] += qty
+
+    top_consumed_products = sorted(
+        usage_map.values(),
+        key=lambda p: (-p["units_used"], -p["work_order_count"], p["part_id"]),
+    )
+    demand_by_city = sorted(
+        city_map.values(),
+        key=lambda c: (-c["units_consumed"], -c["work_orders"], -c["available_units"], c["hub"]),
+    )
+    total_units_consumed = sum(p["units_used"] for p in top_consumed_products)
+    top_part = top_consumed_products[0] if top_consumed_products else None
+
     return DashboardSummaryResponse(
         total_work_orders=len(work_orders),
         open_work_orders=open_count,
@@ -54,9 +121,16 @@ async def get_dashboard_summary(
                 "available": item["available_quantity"],
                 "reserved": item["reserved_quantity"],
                 "minimum": item["minimum_stock_level"],
+                "warehouse": item["warehouse_location"],
             }
             for item in inventory
         ],
+        active_hubs_count=len(demand_by_city),
+        total_units_consumed=total_units_consumed,
+        top_used_part=top_part["part_id"] if top_part else None,
+        top_used_part_units=top_part["units_used"] if top_part else 0,
+        top_consumed_products=top_consumed_products,
+        demand_by_city=demand_by_city,
     )
 
 

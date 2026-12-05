@@ -198,6 +198,26 @@ export interface TelemetrySummary {
   recent_samples: Array<Record<string, unknown>>;
 }
 
+export interface ProductConsumptionMetric {
+  part_id: string;
+  part_name: string;
+  units_used: number;
+  work_order_count: number;
+  completed_units: number;
+  active_units: number;
+  primary_hub: string;
+}
+
+export interface CityDemandMetric {
+  hub: string;
+  city: string;
+  work_orders: number;
+  units_consumed: number;
+  inventory_parts: number;
+  available_units: number;
+  low_stock_parts: number;
+}
+
 export interface DashboardSummary {
   total_work_orders: number;
   open_work_orders: number;
@@ -214,7 +234,14 @@ export interface DashboardSummary {
     available: number;
     reserved: number;
     minimum: number;
+    warehouse?: string;
   }>;
+  active_hubs_count?: number;
+  total_units_consumed?: number;
+  top_used_part?: string | null;
+  top_used_part_units?: number;
+  top_consumed_products?: ProductConsumptionMetric[];
+  demand_by_city?: CityDemandMetric[];
 }
 
 export interface DashboardActivity {
@@ -251,5 +278,29 @@ export interface VoiceTranscriptEntry {
   language: string;
   wasInterrupted?: boolean;
   isReadBack?: boolean;
+  timestamp: string;
+}
+
+export interface VoiceSessionRecord {
+  session_id: string;
+  technician_id: string;
+  status: string;
+  ui_state: string;
+  detected_language: string;
+  active_asset_id: string | null;
+  active_rack_id: string | null;
+  started_at: string;
+  ended_at: string | null;
+  message_count?: number;
+}
+
+export interface RecordedConversationMessage {
+  message_id: string;
+  session_id: string;
+  speaker: "technician" | "ai" | "system";
+  text: string;
+  language: string;
+  was_interrupted: boolean;
+  is_read_back: boolean;
   timestamp: string;
 }

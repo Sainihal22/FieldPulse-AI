@@ -25,9 +25,14 @@ export class ApiError extends Error {
 }
 
 let authTokenGetter: (() => string | null) | null = null;
+let unauthorizedHandler: (() => void) | null = null;
 
 export function registerAuthTokenGetter(getter: () => string | null): void {
   authTokenGetter = getter;
+}
+
+export function registerUnauthorizedHandler(handler: () => void): void {
+  unauthorizedHandler = handler;
 }
 
 export async function apiFetch<T>(
@@ -50,6 +55,9 @@ export async function apiFetch<T>(
   });
 
   if (!response.ok) {
+    if (response.status === 401 && !path.startsWith("/auth/login") && !path.startsWith("/auth/demo-login")) {
+      unauthorizedHandler?.();
+    }
     const raw = await response.json().catch(() => ({}));
     const message =
       raw?.message || raw?.detail?.message || response.statusText || "Request failed";

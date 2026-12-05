@@ -64,14 +64,14 @@ export function KnowledgeBasePage() {
       <Card className="p-5 space-y-4">
         <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
           <Search className="h-4 w-4 text-blue-600" />
-          Cross-Language Search (English / Hindi / Hinglish / Telugu)
+          Cross-Language Search (English / Hindi / Hinglish / Nepali / Telugu)
         </h3>
         <div className="flex flex-wrap gap-2">
           <input
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="flex-1 min-w-[260px] rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
-            placeholder="Ask in Hinglish, Telugu, or English..."
+            placeholder="Ask in Hinglish, Nepali, Telugu, or English..."
           />
           <Button onClick={() => searchMutation.mutate()} disabled={searchMutation.isPending}>
             {searchMutation.isPending ? "Searching..." : "Run RAG Search"}

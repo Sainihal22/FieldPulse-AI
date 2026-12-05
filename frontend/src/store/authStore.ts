@@ -1,6 +1,9 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import { registerAuthTokenGetter } from "@/services/apiClient";
+import {
+  registerAuthTokenGetter,
+  registerUnauthorizedHandler,
+} from "@/services/apiClient";
 import type { TechnicianProfile } from "@/types/api";
 
 interface AuthState {
@@ -28,3 +31,4 @@ export const useAuthStore = create<AuthState>()(
 );
 
 registerAuthTokenGetter(() => useAuthStore.getState().token);
+registerUnauthorizedHandler(() => useAuthStore.getState().clearSession());

@@ -15,6 +15,24 @@ from app.services.confirmation_service import ConfirmationService
 from app.services.inventory_service import InventoryService
 from app.services.rag_service import RagService
 
+WAREHOUSE_CITY_NAMES: dict[str, str] = {
+    "HYD": "Hyderabad",
+    "BLR": "Bengaluru",
+    "MAA": "Chennai",
+    "BOM": "Mumbai",
+    "MUM": "Mumbai",
+    "DEL": "Delhi",
+    "PNQ": "Pune",
+    "CCU": "Kolkata",
+}
+
+
+def get_warehouse_city(hub_code: str | None) -> str | None:
+    """Resolve short regional hub codes (e.g., HYD, BLR) to full spoken city names."""
+    if not hub_code:
+        return None
+    return WAREHOUSE_CITY_NAMES.get(hub_code.strip().upper())
+
 
 class AssetQueryArgs(BaseModel):
     rack_or_asset_id: str = Field(..., min_length=1)
@@ -239,7 +257,11 @@ class AgentToolRouter:
                 }
             )
             ui_events.append({"type": "asset_context", "data": asset})
-            return {"found": True, "asset": asset}, ui_events
+            asset_resp: dict[str, Any] = {"found": True, "asset": asset}
+            hub_city = get_warehouse_city(asset.get("site_hub"))
+            if hub_city:
+                asset_resp["site_hub_city"] = hub_city
+            return asset_resp, ui_events
 
         if name in {"search_sop", "search_incident_history"}:
             ui_events.append({"type": "ui_state", "state": "retrieving_knowledge"})
@@ -315,7 +337,19 @@ class AgentToolRouter:
                 total_latency_ms=inv_ms,
             )
             ui_events.append({"type": "audit_event", "data": audit_ev.model_dump()})
-            return inv_res.model_dump(), ui_events
+            inv_payload = inv_res.model_dump()
+            hub_cities = {
+                item["warehouse_location"]: get_warehouse_city(item.get("warehouse_location"))
+                for item in inv_payload.get("items", [])
+                if item.get("warehouse_location")
+                and get_warehouse_city(item.get("warehouse_location"))
+            }
+            req_city = get_warehouse_city(parsed.warehouse_location)
+            if parsed.warehouse_location and req_city:
+                hub_cities[parsed.warehouse_location] = req_city
+            if hub_cities:
+                inv_payload["warehouse_cities"] = hub_cities
+            return inv_payload, ui_events
 
         if name == "prepare_work_order_proposal":
             parsed = ProposeWorkOrderArgs(**args)
@@ -335,14 +369,19 @@ class AgentToolRouter:
             )
             ui_events.append({"type": "ui_state", "state": "awaiting_confirmation"})
             ui_events.append({"type": "pending_action", "data": proposal.model_dump()})
+            hub_spoken = get_warehouse_city(parsed.warehouse) or parsed.warehouse
             return {
                 "status": "AWAITING_CONFIRMATION",
                 "action_id": proposal.action_id,
                 "work_order_id": proposal.payload["work_order_id"],
+                "warehouse": parsed.warehouse,
+                "warehouse_city": hub_spoken,
                 "read_back_summary": proposal.read_back_summary,
                 "instruction": (
-                    "Read back the exact Rack ID, Part ID, quantity, warehouse hub, and Work Order "
-                    "ID to the technician in their language and ask for explicit confirmation."
+                    f"Read back the exact Rack ID, Part ID, quantity, warehouse city "
+                    f"({hub_spoken} — never pronounce '{parsed.warehouse}' letter-by-letter), "
+                    "and Work Order ID in the technician's active language and ask for explicit "
+                    "confirmation."
                 ),
             }, ui_events
 

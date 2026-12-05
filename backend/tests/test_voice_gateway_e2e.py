@@ -1105,3 +1105,116 @@ def test_offline_e2e_confirmation_atomic_execution_and_dashboard(tmp_path: Path)
             for act in activity["recent_activities"]
         )
         assert any(inc["incident_id"] == "INC-7712" for inc in activity["recent_incidents"])
+
+
+def test_detect_language_hint_handles_devanagari_and_sticky_context() -> None:
+    """Verify Devanagari Hindi, Nepali, Romanized queries, and sticky acks."""
+    from app.services.gemini_live_service import _detect_language_hint
+    from app.services.rag_service import normalize_cross_language_query
+
+    assert _detect_language_hint("ठीक है, कर दो।") == "Hindi"
+    assert _detect_language_hint("ठीक है, कर दो।", "Hinglish") == "Hinglish"
+    assert _detect_language_hint("हां, कर दो।", "Hinglish") == "Hinglish"
+    assert _detect_language_hint("ठीक है।", "Hinglish") == "Hinglish"
+    assert _detect_language_hint("theek hai, karo.") == "Hinglish"
+    assert _detect_language_hint("ok, thanks", "Hinglish") == "Hinglish"
+    assert _detect_language_hint("Please check Rack 4 inventory", "Hinglish") == "English"
+    assert _detect_language_hint("Rack 4 lo amber light undi") == "Telugu-English"
+
+    # Nepali (Devanagari, Nepali-English mixed, Romanized Nepali, and sticky short acks)
+    assert _detect_language_hint("ठीक छ, गर्नुहोस्।") == "Nepali"
+    assert _detect_language_hint("रैक 4 मा पहेलो बत्ती बलेको छ") == "Nepali"
+    assert _detect_language_hint("Rack 4 ma amber light baliraheko chha") == "Nepali-English"
+    assert _detect_language_hint("thik chha, garnuhos.") == "Nepali-English"
+    assert _detect_language_hint("हुन्छ।", "Nepali-English") == "Nepali-English"
+    assert _detect_language_hint("ok", "Nepali") == "Nepali"
+
+    nepali_norm = normalize_cross_language_query("रैक 4 मा पहेलो बत्ती बलेको छ")
+    assert "amber" in nepali_norm and "blinking" in nepali_norm
+    roman_nepali_norm = normalize_cross_language_query("Rack 4 ma batti baliraheko chha")
+    assert "led" in roman_nepali_norm and "blinking" in roman_nepali_norm
+
+
+async def test_system_instruction_and_tool_city_pronunciation_hints(tmp_path: Path) -> None:
+    """Verify system prompt and tool responses surface full city names (HYD -> Hyderabad)."""
+    from app.services.agent_service import AgentToolRouter, get_warehouse_city
+    from app.services.gemini_live_service import FIELDPULSE_SYSTEM_INSTRUCTION
+
+    assert 'HYD -> "Hyderabad"' in FIELDPULSE_SYSTEM_INSTRUCTION
+    assert 'BLR -> "Bengaluru"' in FIELDPULSE_SYSTEM_INSTRUCTION
+    assert "STRICT LANGUAGE PERSISTENCE" in FIELDPULSE_SYSTEM_INSTRUCTION
+    assert get_warehouse_city("HYD") == "Hyderabad"
+    assert get_warehouse_city("blr") == "Bengaluru"
+
+    db = SQLiteDatabase(tmp_path / "city_hints.db")
+    await db.initialize()
+    repo = SQLiteRepository(db)
+    settings = Settings(sqlite_db_path=str(tmp_path / "city_hints.db"))
+    await seed_demo_data(repo, settings)
+    await repo.upsert_voice_session(
+        {"session_id": "SESS-CITY", "technician_id": "TECH-101", "status": "active"}
+    )
+
+    router = AgentToolRouter(repo, settings, "SESS-CITY", "TECH-101")
+    asset_resp, _ = await router.execute_tool("get_asset_details", {"rack_or_asset_id": "Rack 4"})
+    assert asset_resp["site_hub_city"] == "Hyderabad"
+
+    inv_resp, _ = await router.execute_tool(
+        "check_inventory", {"part_id": "PSU-750W", "warehouse_location": "HYD"}
+    )
+    assert inv_resp["warehouse_cities"]["HYD"] == "Hyderabad"
+
+    prop_resp, _ = await router.execute_tool(
+        "prepare_work_order_proposal",
+        {
+            "rack_id": "Rack 4",
+            "part_id": "PSU-750W",
+            "quantity": 1,
+            "warehouse": "HYD",
+            "issue_description": "Amber LED blinking",
+            "diagnosed_issue": "Primary PSU failure",
+            "recommended_action": "Replace PSU-750W",
+        },
+    )
+    assert prop_resp["warehouse"] == "HYD"
+    assert prop_resp["warehouse_city"] == "Hyderabad"
+    assert "Hyderabad" in prop_resp["instruction"]
+
+
+def test_dashboard_summary_aggregates_product_usage_and_city_hubs(tmp_path: Path) -> None:
+    """Verify dashboard summary computes top consumed spare parts and city hub metrics."""
+    app = create_app()
+    app.state.sqlite_db_override = SQLiteDatabase(tmp_path / "dash_agg.db")
+    with TestClient(app) as client:
+        tok = client.post(
+            "/api/v1/auth/demo-login", json={"technician_id": "TECH-101"}
+        ).json()["access_token"]
+        headers = {"Authorization": f"Bearer {tok}"}
+
+        wo_res = client.post(
+            "/api/v1/work-orders",
+            headers=headers,
+            json={
+                "rack_id": "Rack 12",
+                "asset_id": "AST-RACK-12",
+                "issue_description": "Chennai PSU swap",
+                "diagnosed_issue": "Primary PSU failure",
+                "recommended_action": "Replace 3x PSU-750W",
+                "required_spare_part": "PSU-750W",
+                "quantity": 3,
+                "warehouse": "MAA",
+                "idempotency_key": "dash-agg-maa-1",
+            },
+        )
+        assert wo_res.status_code == 201
+
+        summary = client.get("/api/v1/dashboard/summary", headers=headers).json()
+        assert summary["top_used_part"] == "PSU-750W"
+        assert summary["top_used_part_units"] == 3
+        assert summary["total_units_consumed"] == 4
+        assert summary["active_hubs_count"] == 3
+        assert summary["top_consumed_products"][0]["part_id"] == "PSU-750W"
+        maa = next(c for c in summary["demand_by_city"] if c["hub"] == "MAA")
+        assert maa["city"] == "Chennai"
+        assert maa["work_orders"] == 1
+        assert maa["units_consumed"] == 3

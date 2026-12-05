@@ -3,8 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, ClipboardList, Plus } from "lucide-react";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
+import { useSearchParams } from "react-router-dom";
 import { z } from "zod";
 import { Badge, Button, Card } from "@/components/ui";
+import { getHubCityName } from "@/constants/hubs";
 import { fieldpulseApi } from "@/services/fieldpulseApi";
 import type { WorkOrderStatus } from "@/types/api";
 
@@ -23,13 +25,41 @@ type CreateWorkOrderValues = z.infer<typeof createWorkOrderSchema>;
 
 export function WorkOrdersPage() {
   const queryClient = useQueryClient();
-  const [statusFilter, setStatusFilter] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const statusFilter = searchParams.get("status") ?? "";
+  const viewFilter = searchParams.get("view") ?? "";
   const [showForm, setShowForm] = useState(false);
 
-  const { data: workOrders = [] } = useQuery({
-    queryKey: ["work-orders", statusFilter],
-    queryFn: () => fieldpulseApi.listWorkOrders(statusFilter || undefined),
+  const apiStatus =
+    statusFilter && statusFilter !== "active" ? statusFilter : undefined;
+
+  const { data: rawWorkOrders = [] } = useQuery({
+    queryKey: ["work-orders", apiStatus ?? ""],
+    queryFn: () => fieldpulseApi.listWorkOrders(apiStatus),
   });
+
+  const workOrders =
+    statusFilter === "active"
+      ? rawWorkOrders.filter((wo) =>
+          ["open", "assigned", "in_progress"].includes(wo.status),
+        )
+      : rawWorkOrders;
+
+  function handleStatusFilterChange(nextStatus: string) {
+    const next = new URLSearchParams(searchParams);
+    if (nextStatus) {
+      next.set("status", nextStatus);
+    } else {
+      next.delete("status");
+    }
+    setSearchParams(next, { replace: true });
+  }
+
+  function clearPendingViewFilter() {
+    const next = new URLSearchParams(searchParams);
+    next.delete("view");
+    setSearchParams(next, { replace: true });
+  }
 
   const { data: pendingActions = [] } = useQuery({
     queryKey: ["actions", "PENDING"],
@@ -102,11 +132,13 @@ export function WorkOrdersPage() {
         </div>
         <div className="flex items-center gap-3">
           <select
+            aria-label="Work order status filter"
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => handleStatusFilterChange(e.target.value)}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
           >
             <option value="">All Statuses</option>
+            <option value="active">Open &amp; Active</option>
             <option value="open">Open</option>
             <option value="in_progress">In Progress</option>
             <option value="completed">Completed</option>
@@ -120,30 +152,47 @@ export function WorkOrdersPage() {
       </div>
 
       {/* Pending Confirmation Queue */}
-      {pendingActions.length > 0 && (
-        <Card className="p-4 border-amber-300 bg-amber-50/70 space-y-2">
-          <p className="text-xs font-bold text-amber-900 uppercase">
-            Pending Voice Confirmation Queue ({pendingActions.length})
-          </p>
-          {pendingActions.map((act) => (
-            <div
-              key={act.action_id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-white border border-amber-200 p-3 text-xs"
-            >
-              <div>
-                <p className="font-bold text-slate-900">{act.action_id}</p>
-                <p className="text-slate-600">{act.read_back_summary}</p>
-              </div>
-              <Button
-                size="sm"
-                variant="success"
-                onClick={() => confirmPendingMutation.mutate(act.action_id)}
-              >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                Confirm &amp; Execute
+      {(pendingActions.length > 0 || viewFilter === "pending") && (
+        <Card
+          id="pending-confirmations"
+          className="p-4 border-amber-300 bg-amber-50/70 space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-bold text-amber-900 uppercase">
+              Pending Voice Confirmation Queue ({pendingActions.length})
+            </p>
+            {viewFilter === "pending" && (
+              <Button size="sm" variant="ghost" onClick={clearPendingViewFilter}>
+                Dismiss Filter
               </Button>
-            </div>
-          ))}
+            )}
+          </div>
+          {pendingActions.length === 0 ? (
+            <p className="text-xs text-amber-900/90">
+              No pending voice confirmations right now — all safety-gated
+              actions have been resolved.
+            </p>
+          ) : (
+            pendingActions.map((act) => (
+              <div
+                key={act.action_id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-white border border-amber-200 p-3 text-xs"
+              >
+                <div>
+                  <p className="font-bold text-slate-900">{act.action_id}</p>
+                  <p className="text-slate-600">{act.read_back_summary}</p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="success"
+                  onClick={() => confirmPendingMutation.mutate(act.action_id)}
+                >
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  Confirm &amp; Execute
+                </Button>
+              </div>
+            ))
+          )}
         </Card>
       )}
 
@@ -234,7 +283,7 @@ export function WorkOrdersPage() {
                   <p className="text-[11px] text-slate-500">{wo.recommended_action}</p>
                 </td>
                 <td className="py-3 pr-3 font-mono">
-                  {wo.quantity}x {wo.required_spare_part} ({wo.warehouse})
+                  {wo.quantity}x {wo.required_spare_part} ({wo.warehouse} · {getHubCityName(wo.warehouse)})
                 </td>
                 <td className="py-3 pr-3">{wo.technician_id}</td>
                 <td className="py-3 pr-3">

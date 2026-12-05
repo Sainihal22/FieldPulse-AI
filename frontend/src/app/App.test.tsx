@@ -525,4 +525,132 @@ describe("FieldPulse AI Frontend Application", () => {
     ).toBeInTheDocument();
     expect(screen.getByText(/Mandatory Read-Back Confirmation Gate/i)).toBeInTheDocument();
   });
+
+  it("navigates and applies target filters when Dashboard KPI cards are clicked", async () => {
+    seedAuthSession();
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes("/dashboard/summary")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            total_work_orders: 3,
+            open_work_orders: 2,
+            completed_work_orders: 1,
+            pending_confirmations: 0,
+            available_spare_parts: 27,
+            low_stock_components: 2,
+            active_voice_sessions: 0,
+            avg_ai_response_latency_ms: 410,
+            voice_session_status: "Standby",
+            active_hubs_count: 6,
+            total_units_consumed: 9,
+            top_used_part: "PSU-750W",
+            top_used_part_units: 5,
+            top_consumed_products: [
+              {
+                part_id: "PSU-750W",
+                part_name: "750W Platinum PSU",
+                units_used: 5,
+                work_order_count: 3,
+                completed_units: 3,
+                active_units: 2,
+                primary_hub: "HYD",
+              },
+            ],
+            demand_by_city: [
+              {
+                hub: "MAA",
+                city: "Chennai",
+                work_orders: 2,
+                units_consumed: 4,
+                inventory_parts: 2,
+                available_units: 10,
+                low_stock_parts: 1,
+              },
+            ],
+            work_orders_by_status: [],
+            inventory_by_part: [],
+          }),
+        });
+      }
+      if (url.includes("/work-orders")) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [
+            {
+              work_order_id: "WO-OPEN",
+              technician_id: "TECH-101",
+              rack_id: "Rack 2",
+              asset_id: "AST-1",
+              issue_description: "PSU fault",
+              diagnosed_issue: "PSU fault",
+              recommended_action: "Replace",
+              required_spare_part: "PSU-750W",
+              quantity: 1,
+              warehouse: "HYD",
+              status: "in_progress",
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            },
+            {
+              work_order_id: "WO-DONE",
+              technician_id: "TECH-101",
+              rack_id: "Rack 3",
+              asset_id: "AST-2",
+              issue_description: "Optic swap",
+              diagnosed_issue: "Optic fault",
+              recommended_action: "Replace",
+              required_spare_part: "SFP28-25G-SR",
+              quantity: 1,
+              warehouse: "HYD",
+              status: "completed",
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            },
+          ],
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => [],
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<App />);
+
+    const openKpiLink = await screen.findByRole("link", { name: /Open Work Orders/i });
+    fireEvent.click(openKpiLink);
+
+    expect(await screen.findByText(/Work Order Management/i)).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/work-orders");
+    expect(window.location.search).toBe("?status=active");
+    expect(await screen.findByText("WO-OPEN")).toBeInTheDocument();
+    expect(screen.queryByText("WO-DONE")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("link", { name: /^Dashboard$/i }));
+    const lowStockLink = await screen.findByRole("link", { name: /Low-Stock Components/i });
+    fireEvent.click(lowStockLink);
+
+    expect(await screen.findByText(/Spare-Part Inventory Management/i)).toBeInTheDocument();
+    expect(window.location.pathname).toBe("/inventory");
+    expect(window.location.search).toBe("?low_stock=true");
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/inventory?low_stock_only=true"),
+        expect.anything(),
+      );
+    });
+
+    fireEvent.click(screen.getByRole("link", { name: /^Dashboard$/i }));
+    expect(await screen.findByText(/Most Used Spare Parts/i)).toBeInTheDocument();
+    expect(screen.getByText(/Onboarded Regional City Hubs/i)).toBeInTheDocument();
+    const topProductLink = await screen.findByRole("link", { name: /Most Used Product/i });
+    fireEvent.click(topProductLink);
+    expect(await screen.findByText(/Spare-Part Inventory Management/i)).toBeInTheDocument();
+    expect(window.location.search).toBe("?part=PSU-750W");
+  });
 });

@@ -15,6 +15,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createAudioDuplexController } from "@/audio/pcmWorklets";
 import { Badge, Button, Card } from "@/components/ui";
+import { RecordedConversationsPanel } from "@/components/RecordedConversationsPanel";
 import { WS_BASE_URL } from "@/services/apiClient";
 import { fieldpulseApi } from "@/services/fieldpulseApi";
 import { useAuthStore } from "@/store/authStore";
@@ -448,7 +449,7 @@ export function LiveVoicePage() {
                 Live Voice Session &amp; Interruption Log
               </h3>
               <p className="text-xs text-slate-500">
-                Speak anytime in Hinglish, Telugu-English, Hindi, or English to
+                Speak anytime in Hinglish, Hindi, Nepali, Telugu-English, or English to
                 interrupt / barge-in.
               </p>
             </div>
@@ -731,6 +732,8 @@ export function LiveVoicePage() {
           </Card>
         </div>
       </div>
+
+      <RecordedConversationsPanel />
     </div>
   );
 }

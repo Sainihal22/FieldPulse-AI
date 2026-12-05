@@ -10,6 +10,7 @@ import {
   YAxis,
 } from "recharts";
 import { Badge, Card } from "@/components/ui";
+import { RecordedConversationsPanel } from "@/components/RecordedConversationsPanel";
 import { fieldpulseApi } from "@/services/fieldpulseApi";
 
 export function AuditTelemetryPage() {
@@ -129,6 +130,8 @@ export function AuditTelemetryPage() {
           </tbody>
         </table>
       </Card>
+
+      <RecordedConversationsPanel />
     </div>
   );
 }

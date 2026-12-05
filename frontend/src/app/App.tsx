@@ -22,7 +22,10 @@ const queryClient = new QueryClient({
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const token = useAuthStore((s) => s.token);
-  if (!token) {
+  const expiresAt = useAuthStore((s) => s.expiresAt);
+  const isExpired =
+    Boolean(expiresAt) && Number.isFinite(Date.parse(expiresAt!)) && Date.parse(expiresAt!) <= Date.now();
+  if (!token || isExpired) {
     return <Navigate to="/login" replace />;
   }
   return <>{children}</>;

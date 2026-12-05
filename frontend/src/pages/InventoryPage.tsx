@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, Package, PlusCircle, RefreshCw } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Package, PlusCircle, RefreshCw, X } from "lucide-react";
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { Badge, Button, Card } from "@/components/ui";
+import { CITY_HUBS, getHubCityName } from "@/constants/hubs";
 import { fieldpulseApi } from "@/services/fieldpulseApi";
 import { useAuthStore } from "@/store/authStore";
 import type { InventoryCheckResult } from "@/types/api";
@@ -12,18 +14,50 @@ export function InventoryPage() {
   const canAdjustStock =
     technician?.role === "lead_engineer" || technician?.role === "admin";
 
-  const [warehouseFilter, setWarehouseFilter] = useState("");
-  const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const warehouseFilter = searchParams.get("warehouse") ?? "";
+  const lowStockOnly = searchParams.get("low_stock") === "true";
+  const partFilter = searchParams.get("part") ?? "";
 
-  const [checkPartId, setCheckPartId] = useState("PSU-750W");
+  function updateInventoryFilters(
+    nextWarehouse: string,
+    nextLowStock: boolean,
+    nextPart: string = partFilter,
+  ) {
+    const next = new URLSearchParams(searchParams);
+    if (nextWarehouse) {
+      next.set("warehouse", nextWarehouse);
+    } else {
+      next.delete("warehouse");
+    }
+    if (nextLowStock) {
+      next.set("low_stock", "true");
+    } else {
+      next.delete("low_stock");
+    }
+    if (nextPart) {
+      next.set("part", nextPart);
+    } else {
+      next.delete("part");
+    }
+    setSearchParams(next, { replace: true });
+  }
+
+  const [checkPartId, setCheckPartId] = useState(partFilter || "PSU-750W");
   const [checkModel, setCheckModel] = useState("Dell PowerEdge R750");
   const [checkResult, setCheckResult] = useState<InventoryCheckResult | null>(null);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
 
-  const { data: items = [] } = useQuery({
+  const { data: rawItems = [] } = useQuery({
     queryKey: ["inventory", warehouseFilter, lowStockOnly],
     queryFn: () => fieldpulseApi.listInventory(warehouseFilter || undefined, lowStockOnly),
   });
+
+  const items = partFilter
+    ? rawItems.filter((item) =>
+        item.part_id.toLowerCase().includes(partFilter.trim().toLowerCase()),
+      )
+    : rawItems;
 
   const { data: transactions = [] } = useQuery({
     queryKey: ["inventory", "transactions"],
@@ -82,21 +116,35 @@ export function InventoryPage() {
             and transaction ledger.
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          {partFilter && (
+            <button
+              type="button"
+              onClick={() => updateInventoryFilters(warehouseFilter, lowStockOnly, "")}
+              className="inline-flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-xs font-semibold text-violet-800 hover:bg-violet-100 cursor-pointer"
+            >
+              SKU: {partFilter}
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
           <select
+            aria-label="Warehouse filter"
             value={warehouseFilter}
-            onChange={(e) => setWarehouseFilter(e.target.value)}
+            onChange={(e) => updateInventoryFilters(e.target.value, lowStockOnly)}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
           >
-            <option value="">All Warehouses</option>
-            <option value="HYD">HYD (Hyderabad)</option>
-            <option value="BLR">BLR (Bengaluru)</option>
+            <option value="">All City Hubs ({CITY_HUBS.length})</option>
+            {CITY_HUBS.map((hub) => (
+              <option key={hub.code} value={hub.code}>
+                {hub.code} ({hub.city})
+              </option>
+            ))}
           </select>
           <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
             <input
               type="checkbox"
               checked={lowStockOnly}
-              onChange={(e) => setLowStockOnly(e.target.checked)}
+              onChange={(e) => updateInventoryFilters(warehouseFilter, e.target.checked)}
             />
             Low Stock Only
           </label>
@@ -177,7 +225,9 @@ export function InventoryPage() {
                 <td className="py-3 pr-3 max-w-[200px] text-slate-600">
                   {item.hardware_compatibility.join(", ")}
                 </td>
-                <td className="py-3 pr-3 font-semibold">{item.warehouse_location}</td>
+                <td className="py-3 pr-3 font-semibold">
+                  {item.warehouse_location} · {getHubCityName(item.warehouse_location)}
+                </td>
                 <td className="py-3 pr-3 font-mono font-bold text-blue-700">
                   {item.available_quantity}
                 </td>

@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.schemas.knowledge import IncidentTicketResponse
 
@@ -21,6 +21,12 @@ class DashboardSummaryResponse(BaseModel):
     voice_session_status: str
     work_orders_by_status: list[dict[str, Any]]
     inventory_by_part: list[dict[str, Any]]
+    active_hubs_count: int = 0
+    total_units_consumed: int = 0
+    top_used_part: str | None = None
+    top_used_part_units: int = 0
+    top_consumed_products: list[dict[str, Any]] = Field(default_factory=list)
+    demand_by_city: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class ActivityItem(BaseModel):

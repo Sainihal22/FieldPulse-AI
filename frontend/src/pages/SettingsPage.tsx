@@ -50,6 +50,12 @@ export function SettingsPage() {
               <dt className="text-slate-500">Languages</dt>
               <dd>{technician?.preferred_languages.join(", ")}</dd>
             </div>
+            <div className="flex justify-between gap-4">
+              <dt className="text-slate-500 shrink-0">Voice Auto-Detection</dt>
+              <dd className="text-right text-slate-700">
+                English, Hindi, Hinglish, Nepali, Nepali-English, Telugu-English
+              </dd>
+            </div>
           </dl>
         </Card>
 

@@ -12,8 +12,10 @@ import type {
   KnowledgeDocument,
   KnowledgeSearchResponse,
   PendingAction,
+  RecordedConversationMessage,
   TelemetrySummary,
   TokenResponse,
+  VoiceSessionRecord,
   WorkOrder,
   WorkOrderStatus,
 } from "@/types/api";
@@ -159,4 +161,11 @@ export const fieldpulseApi = {
 
   listAuditLogs: (limit = 100) => apiFetch<AuditLog[]>(`/audit-logs?limit=${limit}`),
   getTelemetry: () => apiFetch<TelemetrySummary>("/telemetry"),
+
+  listVoiceSessions: () => apiFetch<VoiceSessionRecord[]>("/voice/sessions"),
+
+  getVoiceSessionMessages: (sessionId: string) =>
+    apiFetch<RecordedConversationMessage[]>(
+      `/voice/sessions/${encodeURIComponent(sessionId)}/messages`,
+    ),
 };

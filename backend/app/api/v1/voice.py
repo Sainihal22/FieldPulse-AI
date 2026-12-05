@@ -21,10 +21,17 @@ async def list_voice_sessions(
     repo: FieldPulseRepository = Depends(get_repository),
 ) -> list[dict[str, Any]]:
     """List recent voice sessions (all for lead_engineer/admin, own for technician)."""
-    sessions = await repo.list_voice_sessions(limit=25)
-    if current.role in {"lead_engineer", "admin"}:
-        return sessions
-    return [s for s in sessions if s["technician_id"] == current.technician_id]
+    sessions = await repo.list_voice_sessions(limit=50)
+    visible = (
+        sessions
+        if current.role in {"lead_engineer", "admin"}
+        else [s for s in sessions if s["technician_id"] == current.technician_id]
+    )
+    enriched: list[dict[str, Any]] = []
+    for s in visible:
+        msgs = await repo.list_conversation_messages(s["session_id"])
+        enriched.append({**s, "message_count": len(msgs)})
+    return enriched
 
 
 @router.get("/sessions/{session_id}/messages")
