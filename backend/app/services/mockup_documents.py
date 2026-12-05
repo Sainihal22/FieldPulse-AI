@@ -827,13 +827,473 @@ EXTENDED_DOCUMENT_SPECS: list[dict[str, Any]] = [
     },
 ]
 
+_HARDWARE_TOPICS: tuple[tuple[str, str, str, str], ...] = (
+    (
+        "PowerEdgeR750_SystemBoard",
+        "Dell PowerEdge R750 System Board & VRM Service Manual",
+        "PSU-750W",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "PowerEdgeR750_PSUBayLatches",
+        "Dell PowerEdge R750 PSU Bay Cage & Busbar Guide",
+        "PSU-750W",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "HPE_DL380_FlexSlot_Backplane",
+        "HPE DL380 Gen11 Flex Slot Power Backplane Manual",
+        "PSU-800W-HPE",
+        "HPE ProLiant DL380 Gen11",
+    ),
+    (
+        "HPE_DL380_ProcessorThermal",
+        "HPE DL380 Gen11 Dual-Socket Heatsink & TIM Guide",
+        "FAN-MOD-DL380",
+        "HPE ProLiant DL380 Gen11",
+    ),
+    (
+        "NetApp_A400_ChassisService",
+        "NetApp AFF A400 Dual-Controller Chassis Service Guide",
+        "IOM-12G-CTRL",
+        "NetApp AFF A400",
+    ),
+    (
+        "NetApp_DS224C_DriveShelf",
+        "NetApp DS224C NVMe/SAS Shelf Midplane Hardware Manual",
+        "IOM-12G-CTRL",
+        "NetApp AFF A400",
+    ),
+    (
+        "Arista_7050X3_FanTray",
+        "Arista 7050X3 Switch Fan Module & Airflow Manual",
+        "PSU-500W-ARISTA",
+        "Arista 7050X3-48YC12",
+    ),
+    (
+        "Cisco_C9300_PowerStack",
+        "Cisco Catalyst 9300 PowerStack & FRU Chassis Manual",
+        "PWR-C1-715WAC",
+        "Cisco Catalyst 9300-48P",
+    ),
+    (
+        "OCP3_NIC_Mezzanine_Install",
+        "OCP 3.0 Dual-Port 25GbE Mezzanine Pull-Tab Manual",
+        "NIC-25G-DUAL",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "NVMe_U3_Backplane_Routing",
+        "PCIe Gen4/Gen5 U.3 Tri-Mode Backplane Cabling Guide",
+        "NVME-1920G-U3",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "DDR5_RDIMM_Population_Rules",
+        "24-Slot DDR5-4800 RDIMM Channel Population Matrix",
+        "DIMM-64G-DDR5",
+        "HPE ProLiant DL380 Gen11",
+    ),
+    (
+        "PERC_H755_Supercap_Bracket",
+        "Dell PERC H755 Adapter & Supercapacitor Mounting Guide",
+        "RAID-PERC-H755",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "PSU_1200W_Platinum_Specs",
+        "1200W Platinum High-Line 240V PSU Hardware Manual",
+        "PSU-1200W-PLAT",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "Rack_48V_BBU_CellReplace",
+        "Inline 48V BBU Lithium-Iron Cell Cartridge Manual",
+        "BBU-UPS-48V",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "CMOS_RTC_Battery_Service",
+        "Server System Board CR2032 RTC Battery Service Guide",
+        "PSU-750W",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "TPM20_Module_Provisioning",
+        "Hardware TPM 2.0 Security Cryptographic Module Manual",
+        "PSU-800W-HPE",
+        "HPE ProLiant DL380 Gen11",
+    ),
+    (
+        "Chassis_SlideRail_Torque",
+        "42U Data Center ReadyRails II Rack Mounting Manual",
+        "FAN-MOD-R750",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "CableMgmt_Arm_Clearance",
+        "Rear Cable Management Arm & Bend Radius Manual",
+        "DAC-25G-3M",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "BOSS_N1_BootController",
+        "M.2 NVMe Dual-Mirror Boot Optimized Storage Guide",
+        "NVME-1920G-U3",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "HPE_NS204i_OSBoot_Card",
+        "HPE NS204i-u Gen11 Hot-Plug OS Boot Device Manual",
+        "PSU-800W-HPE",
+        "HPE ProLiant DL380 Gen11",
+    ),
+    (
+        "Delta_FanRotor_Acoustic",
+        "Dual-Rotor 60mm PWM Fan Assembly Calibration Manual",
+        "FAN-MOD-R750",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "PDU_3Phase_MeterBoard",
+        "Smart Rack PDU OLED Metering & Current Transformer",
+        "PSU-1200W-PLAT",
+        "Rack PDU 32A",
+    ),
+    (
+        "ATS_DualFeed_RelayModule",
+        "Automatic Transfer Switch Relay & Contactor Manual",
+        "BBU-UPS-48V",
+        "Rack ATS 230V",
+    ),
+    (
+        "KVM_IP_ConsoleAdapter",
+        "Crash-Cart USB-C & VGA/DisplayPort KVM Interface Manual",
+        "NIC-25G-DUAL",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "Thermal_TIM_PhaseChange",
+        "CPU/GPU Phase-Change Thermal Interface Pad Guide",
+        "FAN-MOD-DL380",
+        "HPE ProLiant DL380 Gen11",
+    ),
+    (
+        "Liquid_QD_DriplessCoupling",
+        "Direct-Liquid-Cooling Dripless Quick-Disconnect Guide",
+        "FAN-MOD-DL380",
+        "HPE ProLiant DL380 Gen11",
+    ),
+    (
+        "PCIe_Gen5_RiserLock_FRU",
+        "PCIe x16 Gen5 Butterfly Riser Latch Maintenance Guide",
+        "RAID-PERC-H755",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "LED_FrontBezel_Diagnostics",
+        "Front LCD Bezel & Quick-Sync Amber LED Hardware Key",
+        "PSU-750W",
+        "Dell PowerEdge R750",
+    ),
+    (
+        "Intrusion_Switch_MicroSensor",
+        "Top-Cover Chassis Intrusion Switch Calibration Manual",
+        "PSU-800W-HPE",
+        "HPE ProLiant DL380 Gen11",
+    ),
+    (
+        "Grounding_Bonding_Busbar",
+        "Rack Copper Bonding Strap & ESD Earth Lug Manual",
+        "PSU-1200W-PLAT",
+        "42U Enterprise Rack",
+    ),
+)
+
+_NETWORK_TOPICS: tuple[tuple[str, str, str], ...] = (
+    (
+        "EVPN_VXLAN_SpineLeaf_Arch",
+        "BGP EVPN VXLAN Spine-Leaf Fabric Design Reference",
+        "OPTIC-100G-QSFP28",
+    ),
+    (
+        "LACP_8023ad_HostBonding",
+        "Server Dual-Homed LACP 802.3ad Active Bonding Guide",
+        "NIC-25G-DUAL",
+    ),
+    (
+        "SFP28_25G_SR_DOM_Thresholds",
+        "25GbE SFP28 Optical DOM Power & Bias Thresholds",
+        "SFP28-25G-SR",
+    ),
+    (
+        "QSFP28_100G_CWDM4_Diagnostics",
+        "100GbE QSFP28 CWDM4 Pre-FEC BER Troubleshooting",
+        "OPTIC-100G-QSFP28",
+    ),
+    (
+        "Twinax_DAC_SignalIntegrity",
+        "25G Passive Copper Twinax DAC Insertion Loss Guide",
+        "DAC-25G-3M",
+    ),
+    (
+        "Cisco_C9300_IOSXE_Upgrade",
+        "Catalyst 9300-48P ISSU & IOS-XE Image Verification",
+        "PWR-C1-715WAC",
+    ),
+    (
+        "Arista_EOS_ZTP_Provisioning",
+        "Arista 7050X3 EOS Zero-Touch Provisioning Guide",
+        "PSU-500W-ARISTA",
+    ),
+    (
+        "RoCEv2_PFC_ECN_Tuning",
+        "Lossless RoCEv2 PFC Watchdog & ECN Marking Tuning",
+        "OPTIC-100G-QSFP28",
+    ),
+    (
+        "LLDP_DCBX_HostDiscovery",
+        "LLDP Port Description & Switch-to-Rack Cable Audit",
+        "SFP28-25G-SR",
+    ),
+    (
+        "Management_VRF_OOB_Design",
+        "Out-of-Band Dedicated Management VRF Segmentation",
+        "NIC-25G-DUAL",
+    ),
+    (
+        "BFD_Subsecond_Failover",
+        "Bidirectional Forwarding Detection 50ms Timer Profile",
+        "OPTIC-100G-QSFP28",
+    ),
+    ("MLAG_vPC_PeerLink_Check", "Arista MLAG Peer-Link Split-Brain Prevention Doc", "DAC-25G-3M"),
+    (
+        "TACACS_AAA_RBAC_Policy",
+        "Network Switch TACACS+ Role-Based Access Standards",
+        "PWR-C1-715WAC",
+    ),
+    ("SNMPv3_gNMI_Telemetry", "Streaming gNMI & SNMPv3 Trap Collector Integration", "NIC-25G-DUAL"),
+    (
+        "Jumbo_MTU9216_Validation",
+        "End-to-End 9216-Byte Jumbo Frame Path Verification",
+        "SFP28-25G-SR",
+    ),
+    (
+        "Anycast_DNS_BGP_Routing",
+        "Regional Hub Anycast Recursive DNS BGP Health Checks",
+        "OPTIC-100G-QSFP28",
+    ),
+    ("DHCP_Relay_Option82", "Rack Provisioning VLAN DHCP Relay & Option-82 Guide", "PWR-C1-715WAC"),
+    (
+        "Fiber_Polarity_TypeB_Guide",
+        "MPO-12 Parallel Singlemode/OM4 Polarity Standard",
+        "OPTIC-100G-QSFP28",
+    ),
+    (
+        "MACsec_256GCM_Encryption",
+        "Hardware Wire-Speed 256-bit MACsec Spine Link Guide",
+        "SFP28-25G-SR",
+    ),
+    ("StormControl_Broadcast", "Access Port Broadcast & Multicast Storm-Control Doc", "DAC-25G-3M"),
+    (
+        "Syslog_Central_Archive",
+        "TLS-Encrypted Syslog Forwarding to Audit SIEM Doc",
+        "PSU-500W-ARISTA",
+    ),
+    (
+        "IPv6_DualStack_RackSubnet",
+        "IPv6 /64 Per-Rack Subnetting & SLAAC/DHCPv6 Plan",
+        "NIC-25G-DUAL",
+    ),
+    (
+        "PTP_BoundaryClock_Profile",
+        "IEEE 1588v2 G.8275.1 Telecom Boundary Clock Guide",
+        "SFP28-25G-SR",
+    ),
+    (
+        "NetApp_LIF_Failover_Groups",
+        "NetApp AFF Storage LIF Broadcast Domain & Failover",
+        "IOM-12G-CTRL",
+    ),
+    (
+        "iDRAC_iLO_VLAN_Firewall",
+        "BMC Out-of-Band VLAN ACLs & Redfish API Hardening",
+        "NIC-25G-DUAL",
+    ),
+    (
+        "PXE_UEFI_HTTPBoot_Server",
+        "UEFI HTTP Boot Provisioning Over HTTPS Documentation",
+        "NIC-25G-DUAL",
+    ),
+    (
+        "LinkFlap_Dampening_SOP",
+        "Carrier-Delay & Interface Error-Disable Recovery Doc",
+        "SFP28-25G-SR",
+    ),
+    (
+        "Optical_Attenuator_LC",
+        "Fixed 3dB/5dB LC Optical Pad Selection Reference",
+        "OPTIC-100G-QSFP28",
+    ),
+    (
+        "BGP_Graceful_Restart",
+        "Control-Plane Upgrade BGP Graceful Restart Settings",
+        "PSU-500W-ARISTA",
+    ),
+    (
+        "Rack_TOR_PortMap_Standard",
+        "Standard 48-Port Top-of-Rack Server Port Allocation",
+        "DAC-25G-3M",
+    ),
+)
+
+_RCA_TOPICS: tuple[tuple[str, str, str, str, str], ...] = (
+    ("HYD", "Hyderabad", "Rack 4", "PSU-750W", "DC Bus Under-Voltage During ATS Transfer"),
+    ("HYD", "Hyderabad", "Rack 6", "PSU-750W", "Primary PSU Bay 1 Capacitor Degradation"),
+    ("HYD", "Hyderabad", "Rack 2", "SFP28-25G-SR", "Port 49 Laser Bias Drift Link Flap"),
+    ("HYD", "Hyderabad", "Rack 2", "PWR-C1-715WAC", "Catalyst 9300 Bay B Thermal Latch Wear"),
+    ("HYD", "Hyderabad", "Rack 4", "FAN-MOD-R750", "Rotor #3 Bearing Seizure Thermal Alert"),
+    ("BLR", "Bengaluru", "Rack 9", "PSU-800W-HPE", "Flex Slot Rail Ripple Under Peak Load"),
+    ("BLR", "Bengaluru", "Rack 9", "NVME-1920G-U3", "U.3 Namespace Predictive Wear Alert"),
+    ("BLR", "Bengaluru", "Rack 9", "DIMM-64G-DDR5", "Single-Rank ECC Correctable Burst"),
+    ("BLR", "Bengaluru", "Rack 9", "PSU-800W-HPE", "PDU-C1 Branch Harmonics Surge"),
+    ("MAA", "Chennai", "Rack 12", "PSU-750W", "Coastal Humidity Rectifier Corrosion Event"),
+    ("MAA", "Chennai", "Rack 12", "OPTIC-100G-QSFP28", "Leaf Uplink High FEC Uncorrectable Rate"),
+    ("MAA", "Chennai", "Rack 12", "BBU-UPS-48V", "Edge POP Battery Cell Imbalance Alert"),
+    ("MAA", "Chennai", "Rack 12", "OPTIC-100G-QSFP28", "MPO Patch Connector Dust Attenuation"),
+    ("BOM", "Mumbai", "Rack 5", "PSU-500W-ARISTA", "Arista Bay 2 Intake Fan Stalled Event"),
+    ("BOM", "Mumbai", "Rack 5", "DAC-25G-3M", "Bent Twinax Assembly PCS Error Storm"),
+    ("BOM", "Mumbai", "Rack 5", "OPTIC-100G-QSFP28", "Airoli Core Spine RX Low Optical Power"),
+    ("BOM", "Mumbai", "Rack 5", "PSU-500W-ARISTA", "Dual-Feed Phase Imbalance Shutdown"),
+    ("DEL", "Delhi NCR", "Rack 8", "IOM-12G-CTRL", "NetApp Shelf Path-B SAS PHY Resets"),
+    ("DEL", "Delhi NCR", "Rack 8", "RAID-PERC-H755", "CacheVault Supercap Voltage Drop"),
+    ("DEL", "Delhi NCR", "Rack 8", "IOM-12G-CTRL", "Mini-SAS HD Latch Vibration Loosening"),
+    ("DEL", "Delhi NCR", "Rack 8", "RAID-PERC-H755", "Write-Back Cache Forced Write-Through"),
+    ("PNQ", "Pune", "Rack 14", "DIMM-64G-DDR5", "Channel B2 Scrub Threshold Exceeded"),
+    ("PNQ", "Pune", "Rack 14", "FAN-MOD-DL380", "Compute Pod Thermal Fan Ramp to 100%"),
+    ("PNQ", "Pune", "Rack 14", "PSU-800W-HPE", "Hinjewadi Grid Brownout Holdover Event"),
+    ("PNQ", "Pune", "Rack 14", "DIMM-64G-DDR5", "BIOS POST Memory Training Timeout"),
+    ("CCU", "Kolkata", "Rack 16", "PSU-1200W-PLAT", "Salt Lake Hub Monsoon Surge Rail Drop"),
+    ("CCU", "Kolkata", "Rack 16", "NIC-25G-DUAL", "OCP 3.0 Port-2 Optical Carrier Loss"),
+    ("CCU", "Kolkata", "Rack 16", "PSU-1200W-PLAT", "PDU-A Harmonic Trip During Chillers"),
+    ("CCU", "Kolkata", "Rack 16", "NIC-25G-DUAL", "LACP Active Member Link Flap Incident"),
+    ("CCU", "Kolkata", "Rack 16", "PSU-750W", "Dual-Bay Thermal Sensor Drift Triage"),
+)
+
+
+def _generate_category_specs() -> list[dict[str, Any]]:
+    specs: list[dict[str, Any]] = []
+    for idx, (slug, title, sku, model) in enumerate(_HARDWARE_TOPICS, start=101):
+        doc_id = f"HWM-{idx}"
+        specs.append(
+            {
+                "document_id": doc_id,
+                "document_name": f"{doc_id}_{slug}.pdf",
+                "title": title,
+                "category": "hardware_manual",
+                "pages": {
+                    1: (
+                        "1. Hardware Scope & Safety",
+                        [
+                            f"Applies to {model} hardware utilizing spare part {sku}.",
+                            "Verify ESD grounding wrist strap and dual-feed PDU status.",
+                        ],
+                    ),
+                    2: (
+                        "2. FRU Inspection & Replacement",
+                        [
+                            f"Inspect bay contacts before seating replacement {sku}.",
+                            "Check thermal clearances and torque retention latches evenly.",
+                        ],
+                    ),
+                    3: (
+                        "3. Hardware POST & Health Check",
+                        [
+                            f"Confirm BMC telemetry returns OK and spare {sku} reads Healthy.",
+                        ],
+                    ),
+                },
+            }
+        )
+    for idx, (slug, title, sku) in enumerate(_NETWORK_TOPICS, start=201):
+        doc_id = f"NET-{idx}"
+        specs.append(
+            {
+                "document_id": doc_id,
+                "document_name": f"{doc_id}_{slug}.pdf",
+                "title": title,
+                "category": "network_doc",
+                "pages": {
+                    1: (
+                        "1. Topology & Interface Standard",
+                        [
+                            f"Reference network architecture standard for {sku} links.",
+                            "Validate transceiver DOM levels, CRC counters, and BGP state.",
+                        ],
+                    ),
+                    2: (
+                        "2. Diagnostics & CLI Verification",
+                        [
+                            "Run interface error counter checks across top-of-rack uplinks.",
+                            f"Verify hardware compatibility before deploying spare {sku}.",
+                        ],
+                    ),
+                    3: (
+                        "3. Post-Change Traffic Validation",
+                        [
+                            "Confirm LACP/BGP reconvergence and zero packet loss over 5 mins.",
+                        ],
+                    ),
+                },
+            }
+        )
+    for idx, (hub, city, rack, sku, summary) in enumerate(_RCA_TOPICS, start=301):
+        doc_id = f"RCA-{idx}"
+        specs.append(
+            {
+                "document_id": doc_id,
+                "document_name": f"{doc_id}_{hub}_{sku.replace('-', '')}_Postmortem.pdf",
+                "title": f"RCA {doc_id}: {city} ({hub}) {rack} — {summary}",
+                "category": "rca",
+                "pages": {
+                    1: (
+                        f"1. Incident Timeline ({city} {hub} · {rack})",
+                        [
+                            f"Telemetry alert on {rack} in {city} ({hub}): {summary}.",
+                            f"Field engineer diagnosed {sku} fault with grounded citations.",
+                        ],
+                    ),
+                    2: (
+                        "2. Root Cause & Remediation",
+                        [
+                            f"Root Cause: {summary} affecting {sku} on {rack}.",
+                            f"Resolution: Reserved and installed {sku} from {city} hub.",
+                        ],
+                    ),
+                    3: (
+                        "3. Preventive Actions & Audit",
+                        [
+                            f"Updated safety-stock thresholds for {sku} in {city} ({hub}).",
+                        ],
+                    ),
+                },
+            }
+        )
+    return specs
+
+
+ALL_EXTENDED_DOCUMENT_SPECS: list[dict[str, Any]] = [
+    *EXTENDED_DOCUMENT_SPECS,
+    *_generate_category_specs(),
+]
+
 
 async def seed_extended_knowledge_corpus(repo: FieldPulseRepository, settings: Settings) -> int:
-    """Create and index 32 additional enterprise SOP/Manual/Network/RCA PDFs."""
+    """Create and index extended SOP, Hardware Manual, Network Doc, and RCA PDFs."""
     sop_dir = settings.resolve_path(settings.sample_data_dir) / "sop_documents"
     sop_dir.mkdir(parents=True, exist_ok=True)
     added = 0
-    for spec in EXTENDED_DOCUMENT_SPECS:
+    for spec in ALL_EXTENDED_DOCUMENT_SPECS:
         existing = await repo.get_knowledge_document(spec["document_id"])
         pdf_path = Path(sop_dir) / spec["document_name"]
         if existing and pdf_path.exists():

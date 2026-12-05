@@ -5,9 +5,20 @@ import { Badge, Button, Card } from "@/components/ui";
 import { fieldpulseApi } from "@/services/fieldpulseApi";
 import type { KnowledgeDocument, KnowledgeSearchResponse } from "@/types/api";
 
+const CATEGORY_META: Record<
+  KnowledgeDocument["category"],
+  { label: string; tone: "blue" | "amber" | "indigo" | "emerald" }
+> = {
+  sop: { label: "SOP", tone: "blue" },
+  hardware_manual: { label: "Hardware Manual", tone: "amber" },
+  network_doc: { label: "Network Doc", tone: "indigo" },
+  rca: { label: "Historical RCA", tone: "emerald" },
+};
+
 export function KnowledgeBasePage() {
   const queryClient = useQueryClient();
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState<"all" | KnowledgeDocument["category"]>("all");
   const [searchQuery, setSearchQuery] = useState("Rack 6 pe amber blink ho raha hai, SOP check karo");
   const [searchResult, setSearchResult] = useState<KnowledgeSearchResponse | null>(null);
 
@@ -20,6 +31,18 @@ export function KnowledgeBasePage() {
     queryKey: ["knowledge", "documents"],
     queryFn: fieldpulseApi.listDocuments,
   });
+
+  const categoryCounts = {
+    sop: documents.filter((d) => d.category === "sop").length,
+    hardware_manual: documents.filter((d) => d.category === "hardware_manual").length,
+    network_doc: documents.filter((d) => d.category === "network_doc").length,
+    rca: documents.filter((d) => d.category === "rca").length,
+  };
+
+  const filteredDocuments =
+    categoryFilter === "all"
+      ? documents
+      : documents.filter((d) => d.category === categoryFilter);
 
   const { data: docDetail } = useQuery({
     queryKey: ["knowledge", "document", selectedDocId],
@@ -166,30 +189,69 @@ export function KnowledgeBasePage() {
             </Button>
           </Card>
 
-          <Card className="p-4 space-y-2">
+          <Card className="p-4 space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-              Indexed Documents ({documents.length})
+              Indexed Documents ({filteredDocuments.length})
             </h3>
-            {documents.map((doc) => (
-              <button
-                key={doc.document_id}
-                onClick={() => setSelectedDocId(doc.document_id)}
-                className={`w-full text-left rounded-lg border p-3 text-xs transition-colors cursor-pointer ${
-                  selectedDocId === doc.document_id
-                    ? "border-blue-500 bg-blue-50"
-                    : "border-slate-200 hover:bg-slate-50"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-bold text-slate-900 flex items-center gap-1.5">
-                    <FileText className="h-3.5 w-3.5 text-blue-600" />
-                    {doc.document_id}
-                  </span>
-                  <Badge tone="slate">{doc.total_pages} pages</Badge>
-                </div>
-                <p className="text-slate-600 mt-1 truncate">{doc.title}</p>
-              </button>
-            ))}
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { key: "all" as const, label: `All (${documents.length})` },
+                { key: "sop" as const, label: `SOP (${categoryCounts.sop})` },
+                {
+                  key: "hardware_manual" as const,
+                  label: `Hardware Manual (${categoryCounts.hardware_manual})`,
+                },
+                {
+                  key: "network_doc" as const,
+                  label: `Network Doc (${categoryCounts.network_doc})`,
+                },
+                {
+                  key: "rca" as const,
+                  label: `Historical RCA (${categoryCounts.rca})`,
+                },
+              ].map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setCategoryFilter(tab.key)}
+                  className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                    categoryFilter === tab.key
+                      ? "bg-blue-600 text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="space-y-2 max-h-[480px] overflow-y-auto pr-1">
+              {filteredDocuments.map((doc) => {
+                const catMeta = CATEGORY_META[doc.category];
+                return (
+                  <button
+                    key={doc.document_id}
+                    onClick={() => setSelectedDocId(doc.document_id)}
+                    className={`w-full text-left rounded-lg border p-3 text-xs transition-colors cursor-pointer ${
+                      selectedDocId === doc.document_id
+                        ? "border-blue-500 bg-blue-50"
+                        : "border-slate-200 hover:bg-slate-50"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                        <FileText className="h-3.5 w-3.5 text-blue-600" />
+                        {doc.document_id}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <Badge tone={catMeta.tone}>{catMeta.label}</Badge>
+                        <Badge tone="slate">{doc.total_pages}p</Badge>
+                      </div>
+                    </div>
+                    <p className="text-slate-600 mt-1 truncate">{doc.title}</p>
+                  </button>
+                );
+              })}
+            </div>
           </Card>
         </div>
 
