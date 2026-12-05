@@ -1134,6 +1134,18 @@ def test_detect_language_hint_handles_devanagari_and_sticky_context() -> None:
     roman_nepali_norm = normalize_cross_language_query("Rack 4 ma batti baliraheko chha")
     assert "led" in roman_nepali_norm and "blinking" in roman_nepali_norm
 
+    # Global languages (Bengali, Tamil, Spanish, French, German, Arabic, Japanese, Korean, Russian)
+    assert _detect_language_hint("র‍্যাক ১৬ তে পাওয়ার সমস্যা, চেক করুন") == "Bengali"
+    assert _detect_language_hint("Rack 16 check korun, power achhe") == "Bengali"
+    assert _detect_language_hint("Rack 4 check pannunga") == "Tamil"
+    assert _detect_language_hint("Hola, por favor revisar Rack 4") == "Spanish"
+    assert _detect_language_hint("Bonjour, verifier Rack 4") == "French"
+    assert _detect_language_hint("Hallo, bitte Rack 4 pruefen") == "German"
+    assert _detect_language_hint("يرجى فحص الرف 4") == "Arabic"
+    assert _detect_language_hint("ラック4を確認してください") == "Japanese"
+    assert _detect_language_hint("랙 4 점검해 주세요") == "Korean"
+    assert _detect_language_hint("Проверьте стойку 4") == "Russian"
+
 
 async def test_system_instruction_and_tool_city_pronunciation_hints(tmp_path: Path) -> None:
     """Verify system prompt and tool responses surface full city names (HYD -> Hyderabad)."""
@@ -1142,9 +1154,12 @@ async def test_system_instruction_and_tool_city_pronunciation_hints(tmp_path: Pa
 
     assert 'HYD -> "Hyderabad"' in FIELDPULSE_SYSTEM_INSTRUCTION
     assert 'BLR -> "Bengaluru"' in FIELDPULSE_SYSTEM_INSTRUCTION
+    assert 'CCU -> "Kolkata"' in FIELDPULSE_SYSTEM_INSTRUCTION
+    assert "ANY spoken language" in FIELDPULSE_SYSTEM_INSTRUCTION
     assert "STRICT LANGUAGE PERSISTENCE" in FIELDPULSE_SYSTEM_INSTRUCTION
     assert get_warehouse_city("HYD") == "Hyderabad"
     assert get_warehouse_city("blr") == "Bengaluru"
+    assert get_warehouse_city("CCU") == "Kolkata"
 
     db = SQLiteDatabase(tmp_path / "city_hints.db")
     await db.initialize()

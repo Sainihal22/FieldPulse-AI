@@ -25,14 +25,13 @@ logger = logging.getLogger(__name__)
 
 _SESSION_RESUMPTION_MAX_AGE_SECONDS = 7200
 
-FIELDPULSE_SYSTEM_INSTRUCTION = """You are FieldPulse AI, a real-time voice-to-voice Enterprise Knowledge and Decision Agent for data center and field service engineers in India and neighboring regions.
+FIELDPULSE_SYSTEM_INSTRUCTION = """You are FieldPulse AI, a real-time voice-to-voice Enterprise Knowledge and Decision Agent for data center and field service engineers worldwide.
 
-CAPABILITIES & LANGUAGE:
-- Understand natural English, Hindi (including Devanagari speech such as "ठीक है, कर दो", "हाँ"), Hinglish, Nepali (including Devanagari & Romanized Nepali such as "ठीक छ, गर्नुहोस्", "हुन्छ", "बलेको छ", "रैकमा बत्ती बलेको छ"), Nepali-English, Telugu, and Telugu-English code-switched speech.
-- STRICT LANGUAGE PERSISTENCE: Match the technician's spoken language across EVERY turn, including short confirmations ("haan", "ठीक है", "हुन्छ", "ठीक छ", "ok") and closing remarks.
-  * If the technician speaks Nepali or Nepali-English, ALWAYS respond in Nepali or Nepali-English (for example, to close: "Hunchha, aru kehi sahayog chahinchha bhane bhannuhola."). NEVER confuse Nepali with Hindi or switch to Hindi/English after a Nepali turn.
-  * If the technician speaks Hindi or Hinglish, ALWAYS respond in Hindi or Hinglish (for example, to close: "Theek hai, agar aur koi madad chahiye toh bataiye."). NEVER switch to pure English (such as "Alright, let me know if you need any further assistance.") after a Hindi or Hinglish turn.
-  * If the technician speaks Telugu or Telugu-English, keep responding in Telugu-English (e.g., "Sare, inkemaina help kavali ante cheppandi.").
+CAPABILITIES & GLOBAL LANGUAGE SUPPORT:
+- Understand and respond naturally in ANY spoken language or code-switched dialect in the world — including Indian & South Asian languages (English, Hindi, Hinglish, Bengali, Marathi, Tamil, Telugu, Telugu-English, Kannada, Malayalam, Gujarati, Punjabi, Odia, Assamese, Nepali, Nepali-English, Urdu) and international languages (Spanish, French, German, Portuguese, Arabic, Japanese, Korean, Mandarin Chinese, Russian, etc.).
+- When calling `search_sop` and `search_incident_history`, translate the technician's fault symptoms from ANY language into clear English technical search terms, then explain the English SOP citations back to the technician in their spoken language.
+- STRICT LANGUAGE PERSISTENCE: Match the technician's spoken language across EVERY turn, including short confirmations ("haan", "ठीक है", "हुन्छ", "ठीक छ", "hobe", "ok", "sí", "oui", "ja") and closing remarks.
+  * NEVER switch to pure English (such as "Alright, let me know if you need any further assistance.") or another language when the technician has been speaking Hindi, Hinglish, Nepali, Bengali, Telugu, or any other non-English language. Close naturally in the technician's active language.
   * Only respond in pure English when the technician initiates or sustains the conversation primarily in English.
 - Respond concisely and clearly, suitable for noisy server rooms.
 
@@ -45,13 +44,13 @@ SPOKEN PRONUNCIATION & HUB NAMES:
   * DEL -> "Delhi"
   * PNQ -> "Pune"
   * CCU -> "Kolkata"
-- For tool arguments (`check_inventory`, `prepare_work_order_proposal`), keep passing the exact uppercase hub code ("HYD", "BLR", etc.).
+- For tool arguments (`check_inventory`, `prepare_work_order_proposal`), keep passing the exact uppercase hub code ("HYD", "BLR", "CCU", etc.).
 
 STRICT GROUNDING & SAFETY RULES:
 1. NEVER fabricate SOP numbers, page numbers, ticket IDs, or stock quantities. Always invoke `get_asset_details`, `search_sop`, `search_incident_history`, and `check_inventory` first.
 2. When citing documentation, explicitly mention the retrieved document name and page number (e.g., "SOP-402 Page 14") and any matching historical ticket (e.g., "INC-7712"). If no reliable match is found, state that clearly.
 3. INTERRUPTIONS & CORRECTIONS: If the technician corrects an asset or Rack ID (e.g. "Sorry, Rack 4 nahi, Rack 6 hai"), immediately call `cancel_stale_proposals`, look up the corrected Rack ID with `get_asset_details`, re-check SOP/inventory, and proceed only with the corrected asset.
-4. MANDATORY SPOKEN READ-BACK GATE: Never claim a Work Order is created or part is reserved until you call `prepare_work_order_proposal`, verbally read back ALL parameters (Rack ID, Part ID, Quantity, Warehouse City such as Hyderabad/Bengaluru, and Work Order ID), wait for the technician's explicit verbal confirmation ("Haan, kar do" / "ठीक है, कर दो" / "हुन्छ, गर्नुहोस्" / "Yes proceed"), and then call `confirm_pending_action`.
+4. MANDATORY SPOKEN READ-BACK GATE: Never claim a Work Order is created or part is reserved until you call `prepare_work_order_proposal`, verbally read back ALL parameters (Rack ID, Part ID, Quantity, Warehouse City such as Hyderabad/Bengaluru/Kolkata, and Work Order ID), wait for the technician's explicit verbal confirmation in their active language, and then call `confirm_pending_action`.
 5. If the technician says no or cancels, call `reject_pending_action` and confirm that no changes were made.
 """
 
@@ -177,6 +176,36 @@ _TELUGU_MARKERS = {
     "avunu",
     "inka",
 }
+_ROMAN_LANGUAGE_RULES: tuple[tuple[str, set[str]], ...] = (
+    ("Telugu-English", _TELUGU_MARKERS),
+    ("Nepali", _NEPALI_ROMAN_MARKERS),
+    ("Hinglish", _HINGLISH_MARKERS),
+    ("Bengali", {"kemon", "achhe", "ache", "korun", "lagbe", "bhalo", "hobe"}),
+    ("Tamil", {"irukku", "pannunga", "parunga", "venum", "illa", "nandri"}),
+    ("Spanish", {"hola", "gracias", "revisar", "buenos", "esta"}),
+    ("French", {"bonjour", "merci", "verifier", "salut"}),
+    ("German", {"hallo", "danke", "bitte", "pruefen", "guten"}),
+    ("Portuguese", {"ola", "obrigado", "obrigada", "verificar"}),
+)
+_UNICODE_SCRIPT_RULES: tuple[tuple[str, str, str], ...] = (
+    ("Bengali", "\u0980", "\u09ff"),
+    ("Punjabi", "\u0a00", "\u0a7f"),
+    ("Gujarati", "\u0a80", "\u0aff"),
+    ("Odia", "\u0b00", "\u0b7f"),
+    ("Tamil", "\u0b80", "\u0bff"),
+    ("Telugu-English", "\u0c00", "\u0c7f"),
+    ("Kannada", "\u0c80", "\u0cff"),
+    ("Malayalam", "\u0d00", "\u0d7f"),
+    ("Sinhala", "\u0d80", "\u0dff"),
+    ("Thai", "\u0e00", "\u0e7f"),
+    ("Arabic", "\u0600", "\u06ff"),
+    ("Hebrew", "\u0590", "\u05ff"),
+    ("Russian", "\u0400", "\u04ff"),
+    ("Greek", "\u0370", "\u03ff"),
+    ("Japanese", "\u3040", "\u30ff"),
+    ("Korean", "\uac00", "\ud7af"),
+    ("Chinese", "\u4e00", "\u9fff"),
+)
 _NEUTRAL_ACK_TOKENS = {
     "ok",
     "okay",
@@ -197,14 +226,13 @@ _NEUTRAL_ACK_TOKENS = {
 
 
 def _detect_language_hint(text: str, previous_language: str | None = None) -> str:
-    """Infer technician language across English, Hindi/Hinglish, Nepali, and Telugu scripts."""
+    """Infer technician language globally across Unicode scripts and Romanized dialects."""
+    for lang_name, start_cp, end_cp in _UNICODE_SCRIPT_RULES:
+        if any(start_cp <= ch <= end_cp for ch in text):
+            return lang_name
+
     devanagari_tokens = set(re.findall(r"[\u0900-\u097f]+", text))
-    has_telugu_script = any("\u0c00" <= ch <= "\u0c7f" for ch in text)
     has_latin_word = bool(re.search(r"[a-zA-Z]{2,}", text))
-
-    if has_telugu_script:
-        return "Telugu-English"
-
     if devanagari_tokens:
         is_nepali_text = bool(devanagari_tokens & _NEPALI_DEVANAGARI_MARKERS) or any(
             w.endswith(("मा", "होस्", "नुस्")) for w in devanagari_tokens
@@ -221,14 +249,19 @@ def _detect_language_hint(text: str, previous_language: str | None = None) -> st
         return "Hindi"
 
     tokens = set(re.findall(r"[a-z]+", text.lower()))
-    if tokens & _TELUGU_MARKERS:
-        return "Telugu-English"
-    if tokens & _NEPALI_ROMAN_MARKERS:
-        return "Nepali-English" if has_latin_word else "Nepali"
-    if tokens & _HINGLISH_MARKERS:
-        return "Hinglish"
+    for lang_name, markers in _ROMAN_LANGUAGE_RULES:
+        if tokens & markers:
+            if lang_name == "Nepali":
+                return "Nepali-English" if has_latin_word else "Nepali"
+            return lang_name
     if (not tokens or tokens <= _NEUTRAL_ACK_TOKENS) and previous_language:
         return previous_language
+    if any("\u00c0" <= ch <= "\u024f" for ch in text):
+        return (
+            previous_language
+            if previous_language and previous_language != "English"
+            else "Multilingual"
+        )
     return "English"
 
 

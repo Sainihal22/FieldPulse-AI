@@ -448,10 +448,6 @@ export function LiveVoicePage() {
               <h3 className="text-sm font-bold text-slate-900">
                 Live Voice Session &amp; Interruption Log
               </h3>
-              <p className="text-xs text-slate-500">
-                Speak anytime in Hinglish, Hindi, Nepali, Telugu-English, or English to
-                interrupt / barge-in.
-              </p>
             </div>
             <div className="flex items-center gap-2">
               {!connected ? (

@@ -50,6 +50,14 @@ async def populate_mockup_data(
             "assigned_hub": "DEL",
             "preferred_languages": ["Hinglish", "Hindi"],
         },
+        {
+            "technician_id": "TECH-106",
+            "name": "Ananya Chatterjee",
+            "email": "ananya.ccu@fieldpulse.ai",
+            "role": "technician",
+            "assigned_hub": "CCU",
+            "preferred_languages": ["Bengali", "Hinglish", "English"],
+        },
     ]
     for tech in extra_technicians:
         if not await repo.get_technician(tech["technician_id"]):
@@ -102,6 +110,16 @@ async def populate_mockup_data(
             "status": "operational",
             "primary_psu_part_id": "PSU-800W-HPE",
             "metadata": {"aisle": "Row-B", "hub_city": "Pune", "is_mockup_seed": True},
+        },
+        {
+            "asset_id": "AST-RACK-16",
+            "rack_id": "Rack 16",
+            "site_hub": "CCU",
+            "hardware_model": "Dell PowerEdge R750",
+            "serial_number": "SN-CCU-R16-8812",
+            "status": "fault_reported",
+            "primary_psu_part_id": "PSU-1200W-PLAT",
+            "metadata": {"aisle": "Row-A", "hub_city": "Kolkata", "is_mockup_seed": True},
         },
     ]
     for asset in extra_assets:
@@ -201,6 +219,30 @@ async def populate_mockup_data(
             "reserved_quantity": 1,
             "minimum_stock_level": 3,
         },
+        {
+            "part_id": "PSU-1200W-PLAT",
+            "part_name": "1200W Platinum Redundant Server PSU",
+            "part_description": (
+                "Mockup Seed: High-wattage hot-plug PSU for Kolkata compute racks."
+            ),
+            "hardware_compatibility": ["Dell PowerEdge R750", "Rack 16"],
+            "warehouse_location": "CCU",
+            "available_quantity": 5,
+            "reserved_quantity": 1,
+            "minimum_stock_level": 2,
+        },
+        {
+            "part_id": "NIC-25G-DUAL",
+            "part_name": "Dual-Port 25GbE OCP 3.0 Network Adapter",
+            "part_description": (
+                "Mockup Seed: Redundant dual-port SFP28 mezzanine NIC for Rack 16."
+            ),
+            "hardware_compatibility": ["Dell PowerEdge R750", "Rack 16"],
+            "warehouse_location": "CCU",
+            "available_quantity": 2,
+            "reserved_quantity": 0,
+            "minimum_stock_level": 3,
+        },
     ]
     inv_added = 0
     for part in extra_inventory:
@@ -240,6 +282,17 @@ async def populate_mockup_data(
             "resolution_steps": "Replaced DIMM-64G-DDR5 kit and ran POST verification",
             "replaced_part_id": "DIMM-64G-DDR5",
             "resolution_time_minutes": 25,
+            "source_system": "servicenow",
+        },
+        {
+            "incident_id": "INC-7845",
+            "rack_id": "Rack 16",
+            "hardware_model": "Dell PowerEdge R750",
+            "symptom": "Kolkata Salt Lake pod PowerEdge PSU-1200W-PLAT rail drop",
+            "root_cause": "Monsoon utility transfer sag caused PSU rectifier trip",
+            "resolution_steps": "Swapped PSU-1200W-PLAT from Kolkata CCU hub stock",
+            "replaced_part_id": "PSU-1200W-PLAT",
+            "resolution_time_minutes": 16,
             "source_system": "servicenow",
         },
     ]
@@ -490,6 +543,54 @@ async def populate_mockup_data(
             "rag_ms": 53.0,
             "inv_ms": 19.0,
             "wo_ms": 35.0,
+        },
+        {
+            "work_order_id": "WO-9857",
+            "technician_id": "TECH-106",
+            "incident_id": "INC-7845",
+            "rack_id": "Rack 16",
+            "asset_id": "AST-RACK-16",
+            "issue_description": "Kolkata Row-A Rack 16 PSU-1200W-PLAT amber rail fault",
+            "diagnosed_issue": "High-wattage PSU failure (SOP-402 Page 14)",
+            "recommended_action": "Replace 2x PSU-1200W-PLAT units from Kolkata CCU hub",
+            "required_spare_part": "PSU-1200W-PLAT",
+            "quantity": 2,
+            "warehouse": "CCU",
+            "status": "in_progress",
+            "session_id": "MOCK-SESSION-012",
+            "user_query": "Kolkata Rack 16 power fault SOP check korun",
+            "detected_language": "Bengali",
+            "doc_id": "SOP-402",
+            "doc_name": "SOP-402_ServerPowerSupply.pdf",
+            "page": 14,
+            "ai_ms": 425.0,
+            "rag_ms": 56.0,
+            "inv_ms": 20.0,
+            "wo_ms": 36.0,
+        },
+        {
+            "work_order_id": "WO-9858",
+            "technician_id": "TECH-106",
+            "incident_id": None,
+            "rack_id": "Rack 16",
+            "asset_id": "AST-RACK-16",
+            "issue_description": "Kolkata Rack 16 OCP 25GbE mezzanine link drop",
+            "diagnosed_issue": "Port 2 optical link loss (SOP-511 Page 9)",
+            "recommended_action": "Swap NIC-25G-DUAL adapter and verify uplink",
+            "required_spare_part": "NIC-25G-DUAL",
+            "quantity": 1,
+            "warehouse": "CCU",
+            "status": "open",
+            "session_id": "MOCK-SESSION-013",
+            "user_query": "Rack 16 e 25G NIC card check korun",
+            "detected_language": "Bengali",
+            "doc_id": "SOP-511",
+            "doc_name": "SOP-511_NetworkTransceivers.pdf",
+            "page": 9,
+            "ai_ms": 438.0,
+            "rag_ms": 58.0,
+            "inv_ms": 21.0,
+            "wo_ms": 37.0,
         },
     ]
 

@@ -78,8 +78,8 @@ export function LoginPage() {
               <li className="flex items-start gap-2.5">
                 <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
                 <span>
-                  Hinglish, Telugu-English &amp; English full-duplex voice with
-                  mid-sentence barge-in.
+                  Multilingual full-duplex voice across all global languages
+                  with mid-sentence barge-in.
                 </span>
               </li>
               <li className="flex items-start gap-2.5">

@@ -53,7 +53,7 @@ export function SettingsPage() {
             <div className="flex justify-between gap-4">
               <dt className="text-slate-500 shrink-0">Voice Auto-Detection</dt>
               <dd className="text-right text-slate-700">
-                English, Hindi, Hinglish, Nepali, Nepali-English, Telugu-English
+                All Global Languages (Auto-Detected)
               </dd>
             </div>
           </dl>
