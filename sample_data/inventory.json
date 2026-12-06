@@ -1,0 +1,62 @@
+[
+  {
+    "part_id": "PSU-750W",
+    "part_name": "750W Platinum Hot-Plug Server Power Supply",
+    "part_description": "Demo Seed: Redundant 750W AC/DC hot-swappable power supply module for Dell PowerEdge R750/R650 racks.",
+    "hardware_compatibility": ["Dell PowerEdge R750", "Dell PowerEdge R650", "Rack 4", "Rack 6"],
+    "warehouse_location": "HYD",
+    "available_quantity": 4,
+    "reserved_quantity": 0,
+    "minimum_stock_level": 2
+  },
+  {
+    "part_id": "FAN-MOD-R750",
+    "part_name": "High-Performance Chassis Fan Module",
+    "part_description": "Demo Seed: Hot-swap dual-rotor cooling fan module for PowerEdge 2U racks.",
+    "hardware_compatibility": ["Dell PowerEdge R750", "Rack 4", "Rack 6"],
+    "warehouse_location": "HYD",
+    "available_quantity": 7,
+    "reserved_quantity": 0,
+    "minimum_stock_level": 3
+  },
+  {
+    "part_id": "PWR-C1-715WAC",
+    "part_name": "Cisco 715W AC Config 1 Power Supply",
+    "part_description": "Demo Seed: Field-replaceable AC power supply for Catalyst 9300 switches.",
+    "hardware_compatibility": ["Cisco Catalyst 9300-48P", "Rack 2"],
+    "warehouse_location": "HYD",
+    "available_quantity": 1,
+    "reserved_quantity": 0,
+    "minimum_stock_level": 2
+  },
+  {
+    "part_id": "SFP28-25G-SR",
+    "part_name": "25GbE SFP28 Short-Reach Optical Transceiver",
+    "part_description": "Demo Seed: 850nm multimode fiber transceiver for top-of-rack uplinks.",
+    "hardware_compatibility": ["Cisco Catalyst 9300-48P", "Arista 7050X3", "Rack 2"],
+    "warehouse_location": "HYD",
+    "available_quantity": 12,
+    "reserved_quantity": 0,
+    "minimum_stock_level": 4
+  },
+  {
+    "part_id": "NVME-1920G-U3",
+    "part_name": "1.92TB NVMe U.3 Enterprise SSD",
+    "part_description": "Demo Seed: Hot-plug enterprise read-intensive NVMe drive.",
+    "hardware_compatibility": ["Dell PowerEdge R750", "HPE ProLiant DL380 Gen11"],
+    "warehouse_location": "HYD",
+    "available_quantity": 1,
+    "reserved_quantity": 0,
+    "minimum_stock_level": 3
+  },
+  {
+    "part_id": "PSU-800W-HPE",
+    "part_name": "800W Flex Slot Titanium PSU",
+    "part_description": "Demo Seed: Redundant 800W power supply for HPE ProLiant Gen11 servers.",
+    "hardware_compatibility": ["HPE ProLiant DL380 Gen11", "Rack 9"],
+    "warehouse_location": "BLR",
+    "available_quantity": 2,
+    "reserved_quantity": 0,
+    "minimum_stock_level": 3
+  }
+]

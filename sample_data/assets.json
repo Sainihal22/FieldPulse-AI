@@ -1,0 +1,60 @@
+[
+  {
+    "asset_id": "AST-RACK-04",
+    "rack_id": "Rack 4",
+    "site_hub": "HYD",
+    "hardware_model": "Dell PowerEdge R750",
+    "serial_number": "SN-HYD-R04-8821",
+    "status": "operational",
+    "primary_psu_part_id": "PSU-750W",
+    "metadata": {
+      "aisle": "Row-B",
+      "pdu_feed": "PDU-B1/B2",
+      "os": "RHEL 9.4",
+      "is_demo_seed": true
+    }
+  },
+  {
+    "asset_id": "AST-RACK-06",
+    "rack_id": "Rack 6",
+    "site_hub": "HYD",
+    "hardware_model": "Dell PowerEdge R750",
+    "serial_number": "SN-HYD-R06-4410",
+    "status": "fault_reported",
+    "primary_psu_part_id": "PSU-750W",
+    "metadata": {
+      "aisle": "Row-B",
+      "pdu_feed": "PDU-B1/B2",
+      "telemetry_alert": "PSU Bay 1 Amber LED Blinking",
+      "is_demo_seed": true
+    }
+  },
+  {
+    "asset_id": "AST-NET-02",
+    "rack_id": "Rack 2",
+    "site_hub": "HYD",
+    "hardware_model": "Cisco Catalyst 9300-48P",
+    "serial_number": "SN-HYD-N02-1190",
+    "status": "operational",
+    "primary_psu_part_id": "PWR-C1-715WAC",
+    "metadata": {
+      "aisle": "Row-A",
+      "role": "Top-of-Rack Switch",
+      "is_demo_seed": true
+    }
+  },
+  {
+    "asset_id": "AST-RACK-09",
+    "rack_id": "Rack 9",
+    "site_hub": "BLR",
+    "hardware_model": "HPE ProLiant DL380 Gen11",
+    "serial_number": "SN-BLR-R09-3302",
+    "status": "operational",
+    "primary_psu_part_id": "PSU-800W-HPE",
+    "metadata": {
+      "aisle": "Row-C",
+      "pdu_feed": "PDU-C1/C2",
+      "is_demo_seed": true
+    }
+  }
+]

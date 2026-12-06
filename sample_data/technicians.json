@@ -1,0 +1,47 @@
+[
+  {
+    "technician_id": "TECH-101",
+    "name": "Demo Technician",
+    "email": "demo.tech@fieldpulse.ai",
+    "demo_password": "FieldPulse@2026",
+    "role": "technician",
+    "assigned_hub": "HYD",
+    "preferred_languages": ["Hinglish", "English", "Hindi", "Telugu"]
+  },
+  {
+    "technician_id": "TECH-102",
+    "name": "Ananya Rao",
+    "email": "ananya.rao@fieldpulse.ai",
+    "demo_password": "LeadPulse@2026",
+    "role": "lead_engineer",
+    "assigned_hub": "HYD",
+    "preferred_languages": ["English", "Telugu", "Hindi"]
+  },
+  {
+    "technician_id": "TECH-103",
+    "name": "Arjun Verma",
+    "email": "admin@fieldpulse.ai",
+    "demo_password": "AdminPulse@2026",
+    "role": "admin",
+    "assigned_hub": "HYD",
+    "preferred_languages": ["English", "Telugu", "Hinglish"]
+  },
+  {
+    "technician_id": "INV-201",
+    "name": "Meera Nair",
+    "email": "meera.inv@fieldpulse.ai",
+    "demo_password": "fieldpulse-demo",
+    "role": "inventory_manager",
+    "assigned_hub": "HYD",
+    "preferred_languages": ["English", "Hinglish"]
+  },
+  {
+    "technician_id": "OPS-301",
+    "name": "Vikram Sethi",
+    "email": "vikram.ops@fieldpulse.ai",
+    "demo_password": "fieldpulse-demo",
+    "role": "operations_manager",
+    "assigned_hub": "HYD",
+    "preferred_languages": ["English", "Hinglish"]
+  }
+]

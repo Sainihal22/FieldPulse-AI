@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+backend/.venv/
+backend/data/
+*.db
+*.sqlite
+*.sqlite3
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+
+backend/package-lock.json
+backend/test_output.txt
+
+
+# Environment & Secrets
+.env
+.env.local
+*.pem
+*.key
+*service-account*.json
+credentials.json
+
+# Testing / Tooling
+.pytest_cache/
+.ruff_cache/
+coverage/
+.coverage
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

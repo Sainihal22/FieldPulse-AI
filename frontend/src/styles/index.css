@@ -1,0 +1,15 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --fp-navy-950: #060d1f;
+    --fp-navy-900: #0b1630;
+    --fp-navy-800: #132247;
+    --fp-blue-600: #1d4ed8;
+    --fp-blue-500: #2563eb;
+  }
+
+  body {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+}
