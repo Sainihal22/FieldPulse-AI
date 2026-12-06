@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: fieldpulse-api
+    name: fieldpulse-ai-api-1481039424
     runtime: docker
     plan: free
     region: singapore
@@ -10,7 +10,7 @@ services:
     healthCheckPath: /health
     envVars:
       - key: PORT
-        value: "8080"
+        value: "10000"
       - key: APP_ENV
         value: production
       - key: APP_DEBUG
@@ -22,7 +22,7 @@ services:
       - key: STORAGE_BACKEND
         value: local
       - key: CORS_ORIGINS
-        value: https://fieldpulse-ai-web.onrender.com
+        value: https://fieldpulse-ai-web-1481039424.onrender.com
       - key: JWT_SECRET_KEY
         generateValue: true
       - key: GEMINI_API_KEY
@@ -30,18 +30,16 @@ services:
 
   - type: web
     runtime: static
-    name: fieldpulse-ai-web
-    plan: free
-    region: singapore
+    name: fieldpulse-ai-web-1481039424
     branch: main
     rootDir: frontend
     buildCommand: npm ci && npm run build
     staticPublishPath: dist
     envVars:
       - key: VITE_API_BASE_URL
-        value: https://fieldpulse-api.onrender.com/api/v1
+        value: https://fieldpulse-ai-api-1481039424.onrender.com/api/v1
       - key: VITE_WS_BASE_URL
-        value: wss://fieldpulse-api.onrender.com/api/v1
+        value: wss://fieldpulse-ai-api-1481039424.onrender.com/api/v1
     routes:
       - type: rewrite
         source: /*
